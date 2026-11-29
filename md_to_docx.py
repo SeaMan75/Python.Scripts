@@ -134,11 +134,12 @@ def create_template_in_memory():
     except KeyError:
         pass
 
-    # 6. Кастомный маркер (длинное тире) для списков
+    # 6. Кастомные маркеры списков
+    # ИЗМЕНЕНО: abstractNum вставляются ДО первого w:num (требование OOXML),
+    # иначе Word может «починить» файл и перетасовать нумерацию
     try:
         numbering = doc.part.numbering_part.element
-        
-        # Маркированный список
+
         bullet_xml = (
             f'<w:abstractNum {nsdecls("w")} w:abstractNumId="200">'
             f'  <w:multiLevelType w:val="hybridMultilevel"/>'
@@ -152,17 +153,6 @@ def create_template_in_memory():
             f'  </w:lvl>'
             f'</w:abstractNum>'
         )
-        bullet_num_xml = f'<w:num {nsdecls("w")} w:numId="200"><w:abstractNumId w:val="200"/></w:num>'
-        numbering.append(parse_xml(bullet_xml))
-        numbering.append(parse_xml(bullet_num_xml))
-
-        ppr = bullet.element.get_or_add_pPr()
-        for old in ppr.findall(qn("w:numPr")):
-            ppr.remove(old)
-        num_pr = parse_xml(f'<w:numPr {nsdecls("w")}><w:ilvl w:val="0"/><w:numId w:val="200"/></w:numPr>')
-        ppr.append(num_pr)
-        
-        # Нумерованный список
         num_xml = (
             f'<w:abstractNum {nsdecls("w")} w:abstractNumId="201">'
             f'  <w:multiLevelType w:val="hybridMultilevel"/>'
@@ -176,18 +166,28 @@ def create_template_in_memory():
             f'  </w:lvl>'
             f'</w:abstractNum>'
         )
-        num_num_xml = f'<w:num {nsdecls("w")} w:numId="201"><w:abstractNumId w:val="201"/></w:num>'
-        numbering.append(parse_xml(num_xml))
-        numbering.append(parse_xml(num_num_xml))
 
-        ppr = num.element.get_or_add_pPr()
-        for old in ppr.findall(qn("w:numPr")):
-            ppr.remove(old)
-        num_pr = parse_xml(f'<w:numPr {nsdecls("w")}><w:ilvl w:val="0"/><w:numId w:val="201"/></w:numPr>')
-        ppr.append(num_pr)
+        # abstractNum — строго перед первым w:num
+        first_num = numbering.find(qn('w:num'))
+        for xml in (bullet_xml, num_xml):
+            el = parse_xml(xml)
+            if first_num is not None:
+                first_num.addprevious(el)
+            else:
+                numbering.append(el)
+
+        # ссылки w:num — в конец
+        numbering.append(parse_xml(f'<w:num {nsdecls("w")} w:numId="200"><w:abstractNumId w:val="200"/></w:num>'))
+        numbering.append(parse_xml(f'<w:num {nsdecls("w")} w:numId="201"><w:abstractNumId w:val="201"/></w:num>'))
+
+        # привязка стилей (теперь это дублирующая страховка, основное — в render_list)
+        for st, nid in ((bullet, 200), (num, 201)):
+            ppr = st.element.get_or_add_pPr()
+            for old in ppr.findall(qn("w:numPr")):
+                ppr.remove(old)
+            ppr.append(parse_xml(f'<w:numPr {nsdecls("w")}><w:ilvl w:val="0"/><w:numId w:val="{nid}"/></w:numPr>'))
     except Exception:
         pass
-
     # 7. Обновление полей
     settings = doc.settings.element
     upd = settings.find(qn("w:updateFields"))
@@ -433,35 +433,47 @@ class DocxGenerator:
     # СПИСКИ (простые, через встроенные стили)
     # ============================================================
 
-    def render_list(self, token):
+    def _make_num_instance(self, abstract_id):
+        # ДОБАВЛЕНО: отдельный экземпляр нумерации на каждый список,
+        # чтобы каждый нумерованный список начинался с 1, а не продолжал предыдущий
+        numbering = self.doc.part.numbering_part.element
+        ids = [int(n.get(qn('w:numId'))) for n in numbering.findall(qn('w:num'))]
+        new_id = max(ids) + 1 if ids else 1
+        xml = (f'<w:num {nsdecls("w")} w:numId="{new_id}">'
+               f'<w:abstractNumId w:val="{abstract_id}"/>'
+               f'<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>'
+               f'</w:num>')
+        numbering.append(parse_xml(xml))
+        return new_id
+
+    def render_list(self, token, num_id=None):
         is_ordered = token["attrs"].get("ordered", False)
         style_name = "List Number" if is_ordered else "List Bullet"
+        abstract_id = 201 if is_ordered else 200   # 200 — тире, 201 — цифры
+
+        # ИЗМЕНЕНО: один экземпляр нумерации на список (рестарт с 1)
+        if num_id is None:
+            num_id = self._make_num_instance(abstract_id)
 
         for item in token.get("children", []):
             for block in item.get("children", []):
                 if block["type"] == "paragraph":
                     p = self.doc.add_paragraph(style=style_name)
-                    p.paragraph_format.first_line_indent = Cm(1.25)  # Отступ 1.25 см
-                    
-                    # ДОБАВЛЕНО: Явная нумерация для нумерованных списков
-                    if is_ordered:
-                        pPr = p._p.get_or_add_pPr()
-                        # Удаляем старую нумерацию, если есть
-                        for old in pPr.findall(qn("w:numPr")):
-                            pPr.remove(old)
-                        # Добавляем нумерацию (numId=201 соответствует нумерованному списку в шаблоне)
-                        numPr = OxmlElement('w:numPr')
-                        ilvl = OxmlElement('w:ilvl')
-                        ilvl.set(qn('w:val'), '0')
-                        numPr.append(ilvl)
-                        numId = OxmlElement('w:numId')
-                        numId.set(qn('w:val'), '201')  # ID нумерованного списка из шаблона
-                        numPr.append(numId)
-                        pPr.append(numPr)
-                    
+                    p.paragraph_format.first_line_indent = Cm(1.25)
+
+                    # ИЗМЕНЕНО: нумерация ставится ЯВНО каждому абзацу.
+                    # Маркированный список больше физически не может получить цифры:
+                    # у него свой numId (200), у нумерованного — свой (201+).
+                    pPr = p._p.get_or_add_pPr()
+                    for old in pPr.findall(qn("w:numPr")):
+                        pPr.remove(old)
+                    pPr.append(parse_xml(
+                        f'<w:numPr {nsdecls("w")}><w:ilvl w:val="0"/><w:numId w:val="{num_id}"/></w:numPr>'))
+
                     self.render_inline(block.get("children", []), p)
                 elif block["type"] == "list":
-                    self.render_list(block)
+                    # вложенный список — тот же экземпляр нумерации
+                    self.render_list(block, num_id=num_id)
 
     # ============================================================
     # БЛОЧНЫЙ РЕНДЕРИНГ
