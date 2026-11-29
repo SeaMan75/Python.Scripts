@@ -125,12 +125,13 @@ def create_template_in_memory():
         bullet = doc.styles['List Bullet']
         force_font(bullet, "Times New Roman", 14, False, "000000")
         bullet.paragraph_format.line_spacing = 1.5
-        bullet.paragraph_format.first_line_indent = Cm(1.25)
-        
+        # УДАЛЕНО: bullet.paragraph_format.first_line_indent = Cm(1.25)
+        # (отступ списка теперь задаёт нумерация, а не абзацный отступ)
+
         num = doc.styles['List Number']
         force_font(num, "Times New Roman", 14, False, "000000")
         num.paragraph_format.line_spacing = 1.5
-        num.paragraph_format.first_line_indent = Cm(1.25)
+        # УДАЛЕНО: num.paragraph_format.first_line_indent = Cm(1.25)
     except KeyError:
         pass
 
@@ -148,7 +149,7 @@ def create_template_in_memory():
             f'    <w:numFmt w:val="bullet"/>'
             f'    <w:lvlText w:val="—"/>'
             f'    <w:lvlJc w:val="left"/>'
-            f'    <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>'
+            f'    <w:pPr><w:ind w:left="1069" w:hanging="360"/></w:pPr>'
             f'    <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr>'
             f'  </w:lvl>'
             f'</w:abstractNum>'
@@ -161,7 +162,7 @@ def create_template_in_memory():
             f'    <w:numFmt w:val="decimal"/>'
             f'    <w:lvlText w:val="%1."/>'
             f'    <w:lvlJc w:val="left"/>'
-            f'    <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>'
+            f'    <w:pPr><w:ind w:left="1069" w:hanging="360"/></w:pPr>'
             f'    <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr>'
             f'  </w:lvl>'
             f'</w:abstractNum>'
@@ -459,7 +460,6 @@ class DocxGenerator:
             for block in item.get("children", []):
                 if block["type"] == "paragraph":
                     p = self.doc.add_paragraph(style=style_name)
-                    p.paragraph_format.first_line_indent = Cm(1.25)
 
                     # ИЗМЕНЕНО: нумерация ставится ЯВНО каждому абзацу.
                     # Маркированный список больше физически не может получить цифры:
