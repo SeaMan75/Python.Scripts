@@ -53,3 +53,83 @@ The script uses **Word’s built-in `SEQ` (Sequence) fields** for numbering, ena
    - Preserve Word’s native caption system for cross-referencing.
 
 > 💡 After running, press **Ctrl+A → F9** in Word to update all fields if numbers don’t appear immediately.
+
+md-to-docx class diagram
+```mermaid
+classDiagram
+    class DocxGenerator {
+        -md_path : str
+        -base_dir : str
+        -doc : Document
+        -bookmark_id : int
+        -pending_label : str
+        -table_caption_pending : tuple
+        -table_counter : int
+        +render(md_text)
+        +render_block(token)
+        +render_inline(children, p, bold, italic, underline)
+        +render_image(child)
+        +render_table(token)
+        +render_list(token, num_id)
+        +render_figure_caption(text, label_id)
+        +render_table_caption(text, label_id)
+        +apply_style(p, name)
+        +get_text(children) str
+        -_render_text(text, p, b, i, u)
+        -_render_text_with_links(text, p, b, i, u)
+        -_caption(style, label, seq, text, center, sb, sa)
+        -_cell_is_empty(ast) bool
+        -_make_num_instance(abstract_id) int
+    }
+
+    class TemplateBuilder {
+        <<модульная функция>>
+        +create_template_in_memory() BytesIO
+        -force_font(style, font, size, bold, color)
+    }
+
+    class OoxmlUtils {
+        <<модульные функции>>
+        +add_word_field(p, instr)
+        +close_word_file(path) bool
+    }
+
+    class Config {
+        <<константы модуля>>
+        +STYLE_IMAGE : str
+        +STYLE_FIGURE_CAPTION : str
+        +STYLE_TABLE_CAPTION : str
+        +STYLE_TABLE : str
+        +SEQ_FIGURE : str
+        +SEQ_TABLE : str
+        +IMAGE_WIDTH_CM : int
+    }
+
+    class PyBlock {
+        <<внешний модуль, опционально>>
+        +extract(md) tuple
+        +make_sandbox(doc, gen) dict
+        +run_blocks(blocks, sandbox)
+    }
+
+    class Mistune {
+        <<библиотека>>
+        +create_markdown(renderer, plugins) Markdown
+    }
+
+    class PythonDocx {
+        <<библиотека>>
+        +Document
+        +Paragraph
+        +Styles
+        +OxmlElement
+    }
+
+    DocxGenerator --> Config : имена стилей
+    DocxGenerator --> TemplateBuilder : TEMPLATE_STREAM
+    DocxGenerator --> OoxmlUtils : поля REF/SEQ, закрытие файла
+    DocxGenerator ..> PyBlock : extract / make_sandbox / run_blocks
+    DocxGenerator --> Mistune : AST-токены
+    DocxGenerator --> PythonDocx : построение документа
+```
+
