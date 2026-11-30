@@ -50,6 +50,42 @@ def create_template_in_memory():
     section.left_margin = Cm(3)
     section.right_margin = Cm(1)
 
+    # ДОБАВЛЕНО: Нумерация страниц внизу по центру
+    footer = section.footer
+    footer.is_linked_to_previous = False  # Отключаем связь с предыдущим (на всякий случай)
+    
+    # Берем первый (и обычно единственный) абзац колонтитула
+    p = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    
+    # Вставляем поле PAGE (номер страницы)
+    run = p.add_run()
+    fldChar_begin = OxmlElement('w:fldChar')
+    fldChar_begin.set(qn('w:fldCharType'), 'begin')
+    run._r.append(fldChar_begin)
+    
+    instrText = OxmlElement('w:instrText')
+    instrText.set(qn('xml:space'), 'preserve')
+    instrText.text = ' PAGE '
+    run._r.append(instrText)
+    
+    fldChar_separate = OxmlElement('w:fldChar')
+    fldChar_separate.set(qn('w:fldCharType'), 'separate')
+    run._r.append(fldChar_separate)
+    
+    # Текст-заглушка (Word сам обновит)
+    run2 = p.add_run('1')
+    
+    fldChar_end = OxmlElement('w:fldChar')
+    fldChar_end.set(qn('w:fldCharType'), 'end')
+    run2._r.append(fldChar_end)
+    
+    # Настройка шрифта для номера страницы (опционально, но желательно)
+    for run in p.runs:
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(14)
+
+
     # --- ФУНКЦИЯ ДЛЯ ЖЕСТКОЙ УСТАНОВКИ ШРИФТА ---
     def force_font(style_obj, font_name="Times New Roman", size_pt=14, bold=False, color_hex="000000"):
         rPr = style_obj.element.get_or_add_rPr()
