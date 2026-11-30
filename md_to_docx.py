@@ -300,8 +300,11 @@ class DocxGenerator:
         if not os.path.isabs(src):
             src = os.path.join(self.base_dir, src)
         caption = self.get_text(child.get("children", []))
-        m = re.search(r"\{#([\w-]+)\}", caption)
         
+        m = re.search(r"\{#([\w-]+)[^}]*\}", caption)
+        mw = re.search(r"\bwidth=(\d+(?:[.,]\d+)?)", caption)
+        width_cm = float(mw.group(1).replace(",", ".")) if mw else IMAGE_WIDTH_CM
+
         p = self.doc.add_paragraph()
         self.apply_style(p, STYLE_IMAGE)
         p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -309,7 +312,7 @@ class DocxGenerator:
         p.paragraph_format.space_before = Pt(14)
         p.paragraph_format.space_after = Pt(0)
         try:
-            p.add_run().add_picture(src, width=Cm(IMAGE_WIDTH_CM))
+            p.add_run().add_picture(src, width=Cm(width_cm))
         except Exception as e:
             print(f"!!! Картинка не вставлена ({src}): {e}")
             
