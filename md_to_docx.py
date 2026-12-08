@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """md_to_docx.py — Markdown -> DOCX. Запуск: py -3.13 md_to_docx.py file.md"""
 
+#Version 1.0.0.2
+
 import os
 import re
 import sys
