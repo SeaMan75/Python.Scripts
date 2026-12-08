@@ -3,6 +3,7 @@
 
 #Version 1.0.0.2
 
+import urllib.parse
 import os
 import re
 import sys
@@ -335,6 +336,10 @@ class DocxGenerator:
     def render_image(self, child):
         attrs = child.get("attrs", {})
         src = attrs.get("url", "")
+
+        # ИСПРАВЛЕНО: декодируем URL-encoded кириллицу
+        src = urllib.parse.unquote(src)
+
         if not os.path.isabs(src):
             src = os.path.join(self.base_dir, src)
         caption = self.get_text(child.get("children", []))
