@@ -45,7 +45,7 @@ IMAGE_WIDTH_CM = 14
 # ============================================================
 def create_template_in_memory():
     doc = Document()
-    
+
     # 1. Настройка поля страницы
     section = doc.sections[0]
     section.top_margin = Cm(2)
@@ -56,33 +56,33 @@ def create_template_in_memory():
     # ДОБАВЛЕНО: Нумерация страниц внизу по центру
     footer = section.footer
     footer.is_linked_to_previous = False  # Отключаем связь с предыдущим (на всякий случай)
-    
+
     # Берем первый (и обычно единственный) абзац колонтитула
     p = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    
+
     # Вставляем поле PAGE (номер страницы)
     run = p.add_run()
     fldChar_begin = OxmlElement('w:fldChar')
     fldChar_begin.set(qn('w:fldCharType'), 'begin')
     run._r.append(fldChar_begin)
-    
+
     instrText = OxmlElement('w:instrText')
     instrText.set(qn('xml:space'), 'preserve')
     instrText.text = ' PAGE '
     run._r.append(instrText)
-    
+
     fldChar_separate = OxmlElement('w:fldChar')
     fldChar_separate.set(qn('w:fldCharType'), 'separate')
     run._r.append(fldChar_separate)
-    
+
     # Текст-заглушка (Word сам обновит)
     run2 = p.add_run('1')
-    
+
     fldChar_end = OxmlElement('w:fldChar')
     fldChar_end.set(qn('w:fldCharType'), 'end')
     run2._r.append(fldChar_end)
-    
+
     # Настройка шрифта для номера страницы (опционально, но желательно)
     for run in p.runs:
         run.font.name = "Times New Roman"
@@ -96,7 +96,7 @@ def create_template_in_memory():
         for tag in ['w:rFonts', 'w:b', 'w:bCs', 'w:sz', 'w:szCs', 'w:color', 'w:caps']:
             for old in rPr.findall(qn(tag)):
                 rPr.remove(old)
-        
+
         # Шрифт
         rFonts = OxmlElement('w:rFonts')
         rFonts.set(qn('w:ascii'), font_name)
@@ -104,7 +104,7 @@ def create_template_in_memory():
         rFonts.set(qn('w:eastAsia'), font_name)
         rFonts.set(qn('w:cs'), font_name)
         rPr.append(rFonts)
-        
+
         # Размер
         sz = OxmlElement('w:sz')
         sz.set(qn('w:val'), str(int(size_pt * 2)))
@@ -112,14 +112,14 @@ def create_template_in_memory():
         szCs = OxmlElement('w:szCs')
         szCs.set(qn('w:val'), str(int(size_pt * 2)))
         rPr.append(szCs)
-        
+
         # Жирность
         if bold:
             b = OxmlElement('w:b')
             rPr.append(b)
             bCs = OxmlElement('w:bCs')
             rPr.append(bCs)
-            
+
         # Цвет (черный)
         color = OxmlElement('w:color')
         color.set(qn('w:val'), color_hex)
@@ -273,13 +273,13 @@ class DocxGenerator:
     def __init__(self, md_path):
         self.md_path = md_path
         self.base_dir = os.path.dirname(os.path.abspath(md_path))
-        
+
         # Загружаем документ из нашего шаблона в памяти
         TEMPLATE_STREAM.seek(0)
         self.doc = Document(TEMPLATE_STREAM)
-        
+
         self.bookmark_id = 1
-        self.table_caption_pending = None 
+        self.table_caption_pending = None
         self.table_counter = 0
 
     def apply_style(self, paragraph, name):
@@ -328,11 +328,11 @@ class DocxGenerator:
                 if italic:    r.italic = True
                 if underline: r.underline = True
 
-    
+
     # ============================================================
     # ИЗОБРАЖЕНИЯ И ПОДПИСИ
     # ============================================================
-    
+
     def render_image(self, child):
         attrs = child.get("attrs", {})
         src = attrs.get("url", "")
@@ -343,7 +343,7 @@ class DocxGenerator:
         if not os.path.isabs(src):
             src = os.path.join(self.base_dir, src)
         caption = self.get_text(child.get("children", []))
-        
+
         m = re.search(r"\{#([\w-]+)[^}]*\}", caption)
         mw = re.search(r"\bwidth=(\d+(?:[.,]\d+)?)", caption)
         width_cm = float(mw.group(1).replace(",", ".")) if mw else IMAGE_WIDTH_CM
@@ -351,14 +351,14 @@ class DocxGenerator:
         p = self.doc.add_paragraph()
         self.apply_style(p, STYLE_IMAGE)
         p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.paragraph_format.first_line_indent = Cm(0)  
+        p.paragraph_format.first_line_indent = Cm(0)
         p.paragraph_format.space_before = Pt(14)
         p.paragraph_format.space_after = Pt(0)
         try:
             p.add_run().add_picture(src, width=Cm(width_cm))
         except Exception as e:
             print(f"!!! Картинка не вставлена ({src}): {e}")
-            
+
         if m:
             text = caption.replace(m.group(0), "").strip()
             self.render_figure_caption(text, m.group(1))
@@ -370,24 +370,24 @@ class DocxGenerator:
         p.paragraph_format.space_before = Pt(space_before)
         p.paragraph_format.first_line_indent = Cm(0)
         p.paragraph_format.space_after = Pt(space_after)
-        
+
         if center:
             p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        
+
         p.add_run(f"{label} ")
-        
+
         bm_id = str(self.bookmark_id)
         start = OxmlElement("w:bookmarkStart")
         start.set(qn("w:id"), bm_id)
         start.set(qn("w:name"), self.pending_label)
         p._p.append(start)
-        
+
         add_word_field(p, f"SEQ {seq_name} \\* ARABIC")
-        
+
         end = OxmlElement("w:bookmarkEnd")
         end.set(qn("w:id"), bm_id)
         p._p.append(end)
-        
+
         self.bookmark_id += 1
         p.add_run(f". {text}")
 
@@ -453,13 +453,13 @@ class DocxGenerator:
 
                     p = cell.add_paragraph()
                     # ИЗМЕНЕНО: Жестко задаем 0 см вместо None
-                    p.paragraph_format.first_line_indent = Cm(0) 
+                    p.paragraph_format.first_line_indent = Cm(0)
                     p.paragraph_format.line_spacing = 1.0
                     p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER if i == 0 else WD_ALIGN_PARAGRAPH.LEFT
-                    
+
                     if cell_ast is not None and "children" in cell_ast:
                         self.render_inline(cell_ast["children"], p)
-                        
+
                         # Форматирование таблицы
                         for run in p.runs:
                             run.font.name = "Times New Roman"
@@ -535,7 +535,7 @@ class DocxGenerator:
                 m = re.search(r"\{#([\w-]+)\}", text)
                 label = m.group(1) if m else f"tbl-{self.bookmark_id}"
                 text = text.replace(m.group(0), "").strip() if m else text
-                
+
                 self.table_caption_pending = (text, label)
                 return
             p = self.doc.add_paragraph()
@@ -606,6 +606,7 @@ class DocxGenerator:
 
         self.doc.save(out)
         print(f"Сохранено: {out}")
+
 
         try:
             os.startfile(out)
