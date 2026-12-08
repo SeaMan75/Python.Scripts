@@ -224,10 +224,10 @@ def create_template_in_memory():
         pass
 
     # 6. Кастомные маркеры списков
-    # ИЗМЕНЕНО: abstractNum вставляются ДО первого w:num (требование OOXML),
-    # иначе Word может «починить» файл и перетасовать нумерацию
     try:
         numbering = doc.part.numbering_part.element
+
+        # f'    <w:pPr><w:ind w:left="1069" w:hanging="360"/></w:pPr>'
 
         bullet_xml = (
             f'<w:abstractNum {nsdecls("w")} w:abstractNumId="200">'
@@ -237,7 +237,7 @@ def create_template_in_memory():
             f'    <w:numFmt w:val="bullet"/>'
             f'    <w:lvlText w:val="—"/>'
             f'    <w:lvlJc w:val="left"/>'
-            f'    <w:pPr><w:ind w:left="1069" w:hanging="360"/></w:pPr>'
+            f'    <w:pPr><w:ind w:left="0" w:firstLine="709"/></w:pPr>'
             f'    <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr>'
             f'  </w:lvl>'
             f'</w:abstractNum>'
@@ -250,12 +250,12 @@ def create_template_in_memory():
             f'    <w:numFmt w:val="decimal"/>'
             f'    <w:lvlText w:val="%1."/>'
             f'    <w:lvlJc w:val="left"/>'
-            f'    <w:pPr><w:ind w:left="1069" w:hanging="360"/></w:pPr>'
+            f'    <w:pPr><w:ind w:left="0" w:firstLine="709"/></w:pPr>'
             f'    <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr>'
             f'  </w:lvl>'
             f'</w:abstractNum>'
         )
-
+        
         # abstractNum — строго перед первым w:num
         first_num = numbering.find(qn('w:num'))
         for xml in (bullet_xml, num_xml):
@@ -269,7 +269,7 @@ def create_template_in_memory():
         numbering.append(parse_xml(f'<w:num {nsdecls("w")} w:numId="200"><w:abstractNumId w:val="200"/></w:num>'))
         numbering.append(parse_xml(f'<w:num {nsdecls("w")} w:numId="201"><w:abstractNumId w:val="201"/></w:num>'))
 
-        # привязка стилей (теперь это дублирующая страховка, основное — в render_list)
+        # привязка стилей
         for st, nid in ((bullet, 200), (num, 201)):
             ppr = st.element.get_or_add_pPr()
             for old in ppr.findall(qn("w:numPr")):
@@ -277,6 +277,7 @@ def create_template_in_memory():
             ppr.append(parse_xml(f'<w:numPr {nsdecls("w")}><w:ilvl w:val="0"/><w:numId w:val="{nid}"/></w:numPr>'))
     except Exception:
         pass
+        
     # 7. Обновление полей
     settings = doc.settings.element
     upd = settings.find(qn("w:updateFields"))
@@ -750,6 +751,7 @@ class DocxGenerator:
             sys.exit(1)
 
         self.doc.save(out)
+        
         # CHANGED: English message
         print(f"Saved: {out}")
 
