@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""md_to_docx.py — Markdown -> DOCX. Запуск: py -3.13 md_to_docx.py file.md"""
+"""md_to_docx.py — Markdown -> DOCX. Run: py -3.13 md_to_docx.py file.md"""
 
-#Version 1.0.0.2
+# Version 1.0.0.3
 
 import urllib.parse
 import os
@@ -17,6 +17,54 @@ from docx.oxml import parse_xml
 from docx.shared import Cm, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.style import WD_STYLE_TYPE
+
+# ADDED: imports for LaTeX formula support
+try:
+    import latex2mathml.converter
+    from lxml import etree
+    HAS_FORMULAS = True
+except ImportError:
+    HAS_FORMULAS = False
+    print("  [!] latex2mathml or lxml not installed. Formulas will be skipped.")
+
+
+# ADDED: search for MML2OMML.XSL in typical Office install locations
+def find_mml2omml():
+    """Find Microsoft's MathML-to-OMML XSLT transformer."""
+    candidates = [
+        r"C:\Program Files\Microsoft Office\root\Office16\MML2OMML.XSL",
+        r"C:\Program Files (x86)\Microsoft Office\root\Office16\MML2OMML.XSL",
+        r"C:\Program Files\Microsoft Office\Office16\MML2OMML.XSL",
+        r"C:\Program Files\Microsoft Office\Office15\MML2OMML.XSL",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return None
+
+
+MML2OMML_PATH = find_mml2omml() if HAS_FORMULAS else None
+if HAS_FORMULAS and MML2OMML_PATH is None:
+    HAS_FORMULAS = False
+    print("  [!] MML2OMML.XSL not found. Formulas will be skipped.")
+
+
+# ADDED: convert LaTeX string to Word OMML XML element
+def latex_to_omml(latex_str):
+    """Convert LaTeX to native Word OMML element using Microsoft's XSLT."""
+    if not HAS_FORMULAS:
+        return None
+    try:
+        mathml_str = latex2mathml.converter.convert(latex_str)
+        tree = etree.fromstring(mathml_str.encode("utf-8"))
+        xslt = etree.parse(MML2OMML_PATH)
+        transform = etree.XSLT(xslt)
+        omml_tree = transform(tree)
+        return parse_xml(etree.tostring(omml_tree.getroot()))
+    except Exception as e:
+        print(f"  [!] Formula conversion error '{latex_str}': {e}")
+        return None
+
 
 # Импорты для работы с Python-блоками (если используете)
 try:
@@ -38,6 +86,7 @@ STYLE_NORMAL         = "Normal"
 
 SEQ_FIGURE     = "Рисунок"
 SEQ_TABLE      = "Таблица"
+SEQ_FORMULA    = "Formula"   # ADDED: counter name for formulas
 IMAGE_WIDTH_CM = 14
 
 # ============================================================
@@ -281,6 +330,7 @@ class DocxGenerator:
         self.bookmark_id = 1
         self.table_caption_pending = None
         self.table_counter = 0
+        self.formula_counter = 1   # ADDED: counter for formula numbers
 
     def apply_style(self, paragraph, name):
         if name in self.doc.styles:
@@ -319,14 +369,26 @@ class DocxGenerator:
                 self._render_text_with_links(part, paragraph, bold, italic, underline)
 
     def _render_text_with_links(self, text, paragraph, bold, italic, underline):
-        for part in re.split(r'(@(?:fig|tbl)-[\w-]+)', text):
-            if re.fullmatch(r'@(?:fig|tbl)-[\w-]+', part):
-                add_word_field(paragraph, f"REF {part[1:]} \\h")
-            elif part:
-                r = paragraph.add_run(part)
-                if bold:      r.bold = True
-                if italic:    r.italic = True
-                if underline: r.underline = True
+        # ADDED: split by inline formulas $...$
+        parts = re.split(r'(?<!\$)\$([^\$]+)\$(?!\$)', text)
+        for i, part in enumerate(parts):
+            if i % 2 == 1:  # Odd indices are formulas
+                omml = latex_to_omml(part)
+                if omml is not None:
+                    run = paragraph.add_run()
+                    run._r.append(omml)
+                else:
+                    paragraph.add_run(f"[{part}]")
+            else:
+                # Even indices are regular text with links
+                for link_part in re.split(r'(@(?:fig|tbl|eq)-[\w-]+)', part):
+                    if re.fullmatch(r'@(?:fig|tbl|eq)-[\w-]+', link_part):
+                        add_word_field(paragraph, f"REF {link_part[1:]} \\h")
+                    elif link_part:
+                        r = paragraph.add_run(link_part)
+                        if bold:      r.bold = True
+                        if italic:    r.italic = True
+                        if underline: r.underline = True
 
 
     # ============================================================
@@ -357,7 +419,8 @@ class DocxGenerator:
         try:
             p.add_run().add_picture(src, width=Cm(width_cm))
         except Exception as e:
-            print(f"!!! Картинка не вставлена ({src}): {e}")
+            # CHANGED: English message
+            print(f"!!! Image not inserted ({src}): {e}")
 
         if m:
             text = caption.replace(m.group(0), "").strip()
@@ -401,6 +464,77 @@ class DocxGenerator:
         self._caption(STYLE_TABLE_CAPTION, SEQ_TABLE, SEQ_TABLE, text,
                       center=False, space_before=14, space_after=0)
 
+    # ADDED: render block formula $$...$$ with number on the right
+    def render_formula_block(self, latex_str, label_id):
+        """Insert LaTeX formula as native Word OMML with (N) number on the right."""
+        table = self.doc.add_table(rows=1, cols=3)
+        table.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        table.autofit = False
+        
+        # Remove borders
+        table.style = None
+        for row in table.rows:
+            for cell in row.cells:
+                tc = cell._tc
+                tcPr = tc.get_or_add_tcPr()
+                tcBorders = OxmlElement('w:tcBorders')
+                for border_name in ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']:
+                    border = OxmlElement(f'w:{border_name}')
+                    border.set(qn('w:val'), 'none')
+                    border.set(qn('w:sz'), '0')
+                    border.set(qn('w:space'), '0')
+                    border.set(qn('w:color'), 'auto')
+                    tcBorders.append(border)
+                tcPr.append(tcBorders)
+
+        # CHANGED: increased right cell width from 2.0 to 2.5 cm
+        widths = [Cm(1.5), Cm(12.0), Cm(2.5)]
+        row = table.rows[0]
+        for i, w in enumerate(widths):
+            row.cells[i].width = w
+
+        # Center cell — formula
+        p_formula = row.cells[1].paragraphs[0]
+        p_formula.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_formula.paragraph_format.space_before = Pt(6)
+        p_formula.paragraph_format.space_after = Pt(6)
+        p_formula.paragraph_format.first_line_indent = Cm(0)
+
+        omml = latex_to_omml(latex_str)
+        if omml is not None:
+            p_formula._p.append(omml)
+        else:
+            p_formula.add_run(f"[{latex_str}]")
+
+        # Right cell — number (N) with bookmark on the digit only
+        p_num = row.cells[2].paragraphs[0]
+        p_num.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        p_num.paragraph_format.space_before = Pt(6)
+        p_num.paragraph_format.space_after = Pt(6)
+        
+        # ADDED: prevent line break in number cell
+        pPr = p_num._p.get_or_add_pPr()
+        keepLines = OxmlElement('w:keepLines')
+        keepLines.set(qn('w:val'), 'true')
+        pPr.append(keepLines)
+
+        p_num.add_run("(")
+
+        bm_start = OxmlElement('w:bookmarkStart')
+        bm_start.set(qn('w:id'), str(self.bookmark_id))
+        bm_start.set(qn('w:name'), label_id)
+        p_num._p.append(bm_start)
+
+        add_word_field(p_num, f"SEQ {SEQ_FORMULA} \\* ARABIC")
+
+        bm_end = OxmlElement('w:bookmarkEnd')
+        bm_end.set(qn('w:id'), str(self.bookmark_id))
+        p_num._p.append(bm_end)
+        self.bookmark_id += 1
+
+        p_num.add_run(")")
+
+        self.doc.add_paragraph()
     # ============================================================
     # ТАБЛИЦЫ
     # ============================================================
@@ -466,7 +600,8 @@ class DocxGenerator:
                             run.font.size = Pt(12)
                             run.bold = (i == 0)
                 except Exception as e:
-                    print(f"!!! Ячейка {i},{j}: {e}")
+                    # CHANGED: English message
+                    print(f"!!! Cell {i},{j}: {e}")
 
     def _cell_is_empty(self, cell_ast):
         if cell_ast is None:
@@ -530,6 +665,15 @@ class DocxGenerator:
 
         if t == "paragraph":
             content = self.get_text(token.get("children", []))
+
+            # ADDED: check for block formula $$...$$ {#label}
+            fm = re.match(r'^\$\$(.+?)\$\$\s*(?:\{#([\w-]+)\})?\s*$', content.strip())
+            if fm:
+                latex = fm.group(1).strip()
+                label = fm.group(2) or f"eq-{self.bookmark_id}"
+                self.render_formula_block(latex, label)
+                return
+
             if content.startswith(("Таблица: ", "Table: ")):
                 text = re.sub(r"^(Таблица: |Table: )", "", content)
                 m = re.search(r"\{#([\w-]+)\}", text)
@@ -601,17 +745,20 @@ class DocxGenerator:
 
         # Закрываем файл, если открыт в Word
         if not close_word_file(out):
-            print("  [!] Сохранение невозможно. Закройте файл.")
+            # CHANGED: English message
+            print("  [!] Cannot save. Close the file.")
             sys.exit(1)
 
         self.doc.save(out)
-        print(f"Сохранено: {out}")
+        # CHANGED: English message
+        print(f"Saved: {out}")
 
 
         try:
             os.startfile(out)
         except Exception as e:
-            print(f"  [!] Не удалось открыть файл: {e}")
+            # CHANGED: English message
+            print(f"  [!] Failed to open file: {e}")
 
 def close_word_file(filepath):
     if not os.path.exists(filepath):
@@ -632,15 +779,18 @@ def close_word_file(filepath):
                 return True
         return False
     except ImportError:
-        print(f"  [!] Файл '{os.path.basename(filepath)}' открыт в Word. Закройте его.")
+        # CHANGED: English message
+        print(f"  [!] File '{os.path.basename(filepath)}' is open in Word. Close it.")
         return False
     except Exception as e:
-        print(f"  [!] Не удалось закрыть файл через Word: {e}")
+        # CHANGED: English message
+        print(f"  [!] Failed to close file via Word: {e}")
         return False
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Использование: py -3.13 md_to_docx.py input.md")
+        # CHANGED: English message
+        print("Usage: py -3.13 md_to_docx.py input.md")
         sys.exit(1)
 
     input_file = sys.argv[1]
