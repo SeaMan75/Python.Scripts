@@ -1,14 +1,32 @@
 # -*- coding: utf-8 -*-
-"""md_to_docx.py — Markdown -> DOCX. Run: py -3.13 md_to_docx.py file.md"""
+"""unified_generator.py — YAML+DSL template + Markdown -> DOCX
 
-# Version 1.0.0.3
+Usage: py -3.13 unified_generator.py input.tpl
 
-import urllib.parse
+Формат файла:
+  ---
+  yaml: для секции шаблона
+  ---
+  <style .../>
+  <para ...>...</para>
+  ---
+  yaml: для следующей секции
+  ---
+  <para ...>...</para>
+  <!-- md -->
+  # Markdown начинается здесь
+  <toc levels="1-3"/>
+  ## Заголовок
+  Текст...
+"""
+
 import os
 import re
 import sys
 import io
+import urllib.parse
 
+import yaml
 import mistune
 from docx import Document
 from docx.oxml.ns import qn, nsdecls
@@ -18,7 +36,9 @@ from docx.shared import Cm, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.style import WD_STYLE_TYPE
 
-# ADDED: imports for LaTeX formula support
+# ============================================================
+# LATEX FORMULAS
+# ============================================================
 try:
     import latex2mathml.converter
     from lxml import etree
@@ -42,7 +62,6 @@ def find_mml2omml():
             return path
     return None
 
-
 MML2OMML_PATH = find_mml2omml() if HAS_FORMULAS else None
 if HAS_FORMULAS and MML2OMML_PATH is None:
     HAS_FORMULAS = False
@@ -65,8 +84,9 @@ def latex_to_omml(latex_str):
         print(f"  [!] Formula conversion error '{latex_str}': {e}")
         return None
 
-
-# Импорты для работы с Python-блоками (если используете)
+# ============================================================
+# PYTHON BLOCKS (опционально)
+# ============================================================
 try:
     from py_block import extract as py_extract, make_sandbox, run_blocks
 except ImportError:
@@ -76,7 +96,7 @@ except ImportError:
     def run_blocks(blocks, sandbox): pass
 
 # ============================================================
-# ПАРАМЕТРЫ
+# КОНСТАНТЫ
 # ============================================================
 STYLE_IMAGE          = "Картинка"
 STYLE_FIGURE_CAPTION = "Подпись картинки"
@@ -102,7 +122,7 @@ def create_template_in_memory():
     section.left_margin = Cm(3)
     section.right_margin = Cm(1)
 
-    # ДОБАВЛЕНО: Нумерация страниц внизу по центру
+    # Колонтитул по умолчанию (страницы 2+)
     footer = section.footer
     footer.is_linked_to_previous = False  # Отключаем связь с предыдущим (на всякий случай)
 
@@ -137,12 +157,14 @@ def create_template_in_memory():
         run.font.name = "Times New Roman"
         run.font.size = Pt(14)
 
-
-    # --- ФУНКЦИЯ ДЛЯ ЖЕСТКОЙ УСТАНОВКИ ШРИФТА ---
-    def force_font(style_obj, font_name="Times New Roman", size_pt=14, bold=False, color_hex="000000"):
+    # --- ФУНКЦИЯ ДЛЯ ЖЕСТКОЙ УСТАНОВКИ ШРИФТА --- 
+    def force_font(style_obj, font_name="Times New Roman", size_pt=14,
+                   bold=False, color_hex="000000"):
         rPr = style_obj.element.get_or_add_rPr()
+
         # Удаляем старые настройки (включая тему)
-        for tag in ['w:rFonts', 'w:b', 'w:bCs', 'w:sz', 'w:szCs', 'w:color', 'w:caps']:
+        for tag in ['w:rFonts', 'w:b', 'w:bCs', 'w:sz', 'w:szCs',
+                    'w:color', 'w:caps']:
             for old in rPr.findall(qn(tag)):
                 rPr.remove(old)
 
@@ -199,7 +221,8 @@ def create_template_in_memory():
 
     # 4. Настройка ДопЗаголовка 1
     try:
-        dop_h1 = doc.styles.add_style("ДопЗаголовок 1", WD_STYLE_TYPE.PARAGRAPH)
+        dop_h1 = doc.styles.add_style("ДопЗаголовок 1",
+                                       WD_STYLE_TYPE.PARAGRAPH)
         dop_h1.base_style = doc.styles['Normal']
         force_font(dop_h1, "Times New Roman", 14, True, "000000")
         dop_h1.font.all_caps = True
@@ -213,22 +236,17 @@ def create_template_in_memory():
         bullet = doc.styles['List Bullet']
         force_font(bullet, "Times New Roman", 14, False, "000000")
         bullet.paragraph_format.line_spacing = 1.5
-        # УДАЛЕНО: bullet.paragraph_format.first_line_indent = Cm(1.25)
         # (отступ списка теперь задаёт нумерация, а не абзацный отступ)
 
         num = doc.styles['List Number']
         force_font(num, "Times New Roman", 14, False, "000000")
         num.paragraph_format.line_spacing = 1.5
-        # УДАЛЕНО: num.paragraph_format.first_line_indent = Cm(1.25)
     except KeyError:
         pass
 
     # 6. Кастомные маркеры списков
     try:
         numbering = doc.part.numbering_part.element
-
-        # f'    <w:pPr><w:ind w:left="1069" w:hanging="360"/></w:pPr>'
-
         bullet_xml = (
             f'<w:abstractNum {nsdecls("w")} w:abstractNumId="200">'
             f'  <w:multiLevelType w:val="hybridMultilevel"/>'
@@ -238,7 +256,8 @@ def create_template_in_memory():
             f'    <w:lvlText w:val="—"/>'
             f'    <w:lvlJc w:val="left"/>'
             f'    <w:pPr><w:ind w:left="0" w:firstLine="709"/></w:pPr>'
-            f'    <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr>'
+            f'    <w:rPr><w:rFonts w:ascii="Times New Roman" '
+            f'w:hAnsi="Times New Roman"/></w:rPr>'
             f'  </w:lvl>'
             f'</w:abstractNum>'
         )
@@ -251,7 +270,8 @@ def create_template_in_memory():
             f'    <w:lvlText w:val="%1."/>'
             f'    <w:lvlJc w:val="left"/>'
             f'    <w:pPr><w:ind w:left="0" w:firstLine="709"/></w:pPr>'
-            f'    <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr>'
+            f'    <w:rPr><w:rFonts w:ascii="Times New Roman" '
+            f'w:hAnsi="Times New Roman"/></w:rPr>'
             f'  </w:lvl>'
             f'</w:abstractNum>'
         )
@@ -266,15 +286,21 @@ def create_template_in_memory():
                 numbering.append(el)
 
         # ссылки w:num — в конец
-        numbering.append(parse_xml(f'<w:num {nsdecls("w")} w:numId="200"><w:abstractNumId w:val="200"/></w:num>'))
-        numbering.append(parse_xml(f'<w:num {nsdecls("w")} w:numId="201"><w:abstractNumId w:val="201"/></w:num>'))
-
+        numbering.append(parse_xml(
+            f'<w:num {nsdecls("w")} w:numId="200">'
+            f'<w:abstractNumId w:val="200"/></w:num>'))
+        numbering.append(parse_xml(
+            f'<w:num {nsdecls("w")} w:numId="201">'
+            f'<w:abstractNumId w:val="201"/></w:num>'))
+        
         # привязка стилей
         for st, nid in ((bullet, 200), (num, 201)):
             ppr = st.element.get_or_add_pPr()
             for old in ppr.findall(qn("w:numPr")):
                 ppr.remove(old)
-            ppr.append(parse_xml(f'<w:numPr {nsdecls("w")}><w:ilvl w:val="0"/><w:numId w:val="{nid}"/></w:numPr>'))
+            ppr.append(parse_xml(
+                f'<w:numPr {nsdecls("w")}><w:ilvl w:val="0"/>'
+                f'<w:numId w:val="{nid}"/></w:numPr>'))
     except Exception:
         pass
         
@@ -297,6 +323,7 @@ TEMPLATE_STREAM = create_template_in_memory()
 # ============================================================
 # ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
 # ============================================================
+
 def add_word_field(paragraph, instr):
     run = paragraph.add_run()
     begin = OxmlElement("w:fldChar")
@@ -316,23 +343,503 @@ def add_word_field(paragraph, instr):
     end.set(qn("w:fldCharType"), "end")
     run._r.append(end)
 
+def add_toc_field(paragraph, levels="1-3"):
+    """Вставляет автособираемое оглавление (поле TOC)."""
+    run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    run._r.append(begin)
+    instr = OxmlElement("w:instrText")
+    instr.set(qn("xml:space"), "preserve")
+    instr.text = f' TOC \\o "{levels}" \\h \\z \\u '
+    run._r.append(instr)
+    separate = OxmlElement("w:fldChar")
+    separate.set(qn("w:fldCharType"), "separate")
+    run._r.append(separate)
+    placeholder = paragraph.add_run(
+        "Нажмите F9 для обновления оглавления")
+    placeholder.font.name = "Times New Roman"
+    placeholder.font.size = Pt(14)
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    run._r.append(end)
+
 # ============================================================
-# КЛАСС ГЕНЕРАТОРА
+# ПАРСЕР ФАЙЛА НА СЕКЦИИ
+# ============================================================
+def parse_file_sections(text):
+    """Делит файл на секции по YAML-блокам."""
+    yaml_pattern = re.compile(r'^---\s*\n(.*?)^---\s*$', re.DOTALL | re.MULTILINE)
+    matches = list(yaml_pattern.finditer(text))
+    
+    if not matches:
+        return [('mixed', {}, text)]
+    
+    sections = []
+    for i, m in enumerate(matches):
+        yaml_text = m.group(1)
+        try:
+            yaml_vars = yaml.safe_load(yaml_text) or {}
+        except yaml.YAMLError:
+            yaml_vars = {}
+        
+        # Определяем границы контента
+        start = m.end()
+        if i + 1 < len(matches):
+            end = matches[i + 1].start()
+        else:
+            end = len(text)
+        
+        content = text[start:end].strip()
+        
+        # Добавляем секцию даже если контент пустой (для разрыва страницы)
+        sections.append(('mixed', yaml_vars, content))
+    
+    return sections
+
+class TagRenderer:
+    """Обработчик DSL-тегов. Используется и в TitlePageGenerator, и в DocxGenerator."""
+    
+    def __init__(self, doc, base_dir):
+        self.doc = doc
+        self.base_dir = base_dir
+        self.styles = {}
+        self.variables = {}
+    
+    def set_variables(self, variables):
+        """Устанавливает переменные для подстановки."""
+        self.variables = variables
+    
+    def _replace_variables(self, text):
+        """Подставляет {$var$} из словаря variables."""
+        for key, value in self.variables.items():
+            if isinstance(value, (dict, list)):
+                continue
+            text = text.replace('{$' + key + '$}', str(value))
+        return text 
+    
+    def process_style_tag(self, line):
+        """Обрабатывает тег <style>."""
+        m = re.match(r'<style\s+id="([^"]+)"\s+([^/]+)/>', line)
+        if m:
+            style_id = m.group(1)
+            attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', m.group(2)))
+            self.styles[style_id] = attrs
+    
+    def resolve_style(self, style_id):
+        """Разрешает стиль с учётом наследования."""
+        if style_id not in self.styles:
+            return {}
+        style = dict(self.styles[style_id])
+        if 'extends' in style:
+            parent = self.resolve_style(style['extends'])
+            return {**parent, **style}
+        return style
+    
+    def parse_length(self, length_str):
+        """Парсит длину (3cm, 12pt, 1in)."""
+        m = re.match(r'(\d+(?:[.,]\d+)?)(cm|pt|in)', length_str)
+        if not m:
+            return Cm(1)
+        value = float(m.group(1).replace(',', '.'))
+        unit = m.group(2)
+        if unit == 'cm': return Cm(value)
+        if unit == 'pt': return Pt(value)
+        if unit == 'in': return Cm(value * 2.54)
+        return Cm(1)
+    
+    def render_paragraph(self, content, attrs):
+        """Рендерит параграф из тега <para>."""
+        content = self._replace_variables(content)
+        style_id = attrs.get('style', '')
+        style = self.resolve_style(style_id)
+        for key, value in attrs.items():
+            if key != 'style':
+                style[key] = value
+        
+        p = self.doc.add_paragraph()
+        align_map = {
+            'center': WD_ALIGN_PARAGRAPH.CENTER,
+            'left': WD_ALIGN_PARAGRAPH.LEFT,
+            'right': WD_ALIGN_PARAGRAPH.RIGHT,
+            'justify': WD_ALIGN_PARAGRAPH.JUSTIFY
+        }
+        p.alignment = align_map.get(style.get('align', 'left'))
+        spacing = int(style.get('spacing', '0'))
+        p.paragraph_format.space_before = Pt(spacing)
+        p.paragraph_format.space_after = Pt(spacing)
+        
+        run = p.add_run(content)
+        if 'font' in style:
+            run.font.name = style['font']
+        if 'size' in style:
+            run.font.size = Pt(int(style['size']))
+        if style.get('bold') == 'true':
+            run.bold = True
+        if style.get('italic') == 'true':
+            run.italic = True
+        if style.get('underline') == 'true':
+            run.underline = True
+    
+    def add_spacer(self, height_str):
+        """Добавляет отступ."""
+        height = self.parse_length(height_str)
+        p = self.doc.add_paragraph()
+        p.paragraph_format.space_before = height
+        p.paragraph_format.space_after = Pt(0)
+        p.paragraph_format.line_spacing = Pt(0)
+    
+    def render_image_tag(self, attrs):
+        """Рендерит картинку из тега <image src="..." width="..."/>."""
+        src = attrs.get('src', '')
+        src = self._replace_variables(src)
+        if not os.path.isabs(src):
+            src = os.path.join(self.base_dir, src)
+        width = self.parse_length(attrs.get('width', '10cm'))
+        p = self.doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        try:
+            p.add_run().add_picture(src, width=width)
+        except Exception as e:
+            print(f"  [!] Image not inserted ({src}): {e}")
+    
+    def render_toc(self, levels):
+        """Вставляет оглавление."""
+        p = self.doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.space_before = Pt(12)
+        p.paragraph_format.space_after = Pt(12)
+        run = p.add_run("ОГЛАВЛЕНИЕ")
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(16)
+        run.bold = True
+        
+        p2 = self.doc.add_paragraph()
+        p2.paragraph_format.space_before = Pt(6)
+        add_toc_field(p2, levels)
+    
+    def render_table(self, table_xml):
+        """Рендерит таблицу."""
+        table_xml = self._replace_variables(table_xml)
+        table_match = re.match(r'<table\s+([^>]+)>', table_xml.split('\n')[0])
+        table_attrs = {}
+        if table_match:
+            table_attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', table_match.group(1)))
+        cols = int(table_attrs.get('cols', '2'))
+        table = self.doc.add_table(rows=0, cols=cols)
+        table.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        
+        rows_data = []
+        for m in re.finditer(r'<row>(.*?)</row>', table_xml, re.DOTALL):
+            rows_data.append(m.group(1))
+        for _ in rows_data:
+            table.add_row()
+        
+        occupied = [[0] * cols for _ in range(len(rows_data))]
+        
+        for row_idx, row_content in enumerate(rows_data):
+            cell_pattern = r'<cell\s+([^>]*?)>(.*?)</cell>'
+            col_idx = 0
+            for cell_match in re.finditer(cell_pattern, row_content, re.DOTALL):
+                while col_idx < cols and occupied[row_idx][col_idx] > 0:
+                    occupied[row_idx][col_idx] -= 1
+                    col_idx += 1
+                if col_idx >= cols:
+                    break
+                
+                cell_attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', cell_match.group(1)))
+                cell_content = cell_match.group(2)
+                rowspan = int(cell_attrs.get('rowspan', '1'))
+                colspan = int(cell_attrs.get('colspan', '1'))
+                
+                cell = table.cell(row_idx, col_idx)
+                
+                if rowspan > 1 and row_idx + rowspan - 1 < len(rows_data):
+                    bottom = table.cell(row_idx + rowspan - 1, col_idx)
+                    cell = cell.merge(bottom)
+                    for r in range(row_idx, row_idx + rowspan):
+                        if r < len(occupied):
+                            occupied[r][col_idx] = rowspan - (r - row_idx)
+                
+                if colspan > 1 and col_idx + colspan - 1 < cols:
+                    right = table.cell(row_idx, col_idx + colspan - 1)
+                    cell = cell.merge(right)
+                
+                for p in list(cell.paragraphs):
+                    p._element.getparent().remove(p._element)
+                
+                self._render_cell_content(cell, cell_content, cell_attrs)
+                self._apply_cell_borders(cell, cell_attrs)
+                col_idx += 1
+        
+        tbl = table._tbl
+        tblPr = tbl.tblPr if tbl.tblPr is not None else OxmlElement('w:tblPr')
+        borders = parse_xml(
+            f'<w:tblBorders {nsdecls("w")}>'
+            '  <w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+            '  <w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+            '  <w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+            '  <w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+            '  <w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+            '  <w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
+            '</w:tblBorders>')
+        tblPr.append(borders)
+    
+    def _render_cell_content(self, cell, content, attrs):
+        """Рендерит содержимое ячейки."""
+        content = self._replace_variables(content)
+        parts = re.split(r'<br\s*/?>', content)
+        align_map = {
+            'center': WD_ALIGN_PARAGRAPH.CENTER,
+            'left': WD_ALIGN_PARAGRAPH.LEFT,
+            'right': WD_ALIGN_PARAGRAPH.RIGHT
+        }
+        for part_idx, part in enumerate(parts):
+            small_match = re.match(r'^\s*<small>(.*?)</small>\s*$', part, re.DOTALL)
+            is_small = small_match is not None
+            text = small_match.group(1) if small_match else part
+            text = text.strip()
+            if not text and part_idx > 0:
+                continue
+            
+            p = cell.add_paragraph()
+            p.alignment = align_map.get(attrs.get('align', 'left'))
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(0)
+            p.paragraph_format.line_spacing = Pt(0)
+            
+            run = p.add_run(text)
+            run.font.name = attrs.get('font', 'Times New Roman')
+            if is_small:
+                run.font.size = Pt(10)
+            else:
+                run.font.size = Pt(int(attrs.get('size', '14')))
+                if attrs.get('bold') == 'true':
+                    run.bold = True
+                if attrs.get('underline') == 'true':
+                    run.underline = True
+                if attrs.get('dotted') == 'true':
+                    rPr = run._r.get_or_add_rPr()
+                    u = OxmlElement('w:u')
+                    u.set(qn('w:val'), 'dotted')
+                    rPr.append(u)
+    
+    def _apply_cell_borders(self, cell, attrs):
+        """Применяет границы к ячейке."""
+        border_type = attrs.get('border', '')
+        if not border_type:
+            return
+        tc = cell._tc
+        tcPr = tc.get_or_add_tcPr()
+        tcBorders = OxmlElement('w:tcBorders')
+        line_val = 'dotted' if 'dotted' in border_type else 'single'
+        borders_to_set = []
+        if 'bottom' in border_type:
+            borders_to_set = ['bottom']
+        elif 'top' in border_type:
+            borders_to_set = ['top']
+        elif 'all' in border_type:
+            borders_to_set = ['top', 'left', 'bottom', 'right']
+        for b in borders_to_set:
+            border = OxmlElement(f'w:{b}')
+            border.set(qn('w:val'), line_val)
+            border.set(qn('w:sz'), '4')
+            border.set(qn('w:space'), '0')
+            border.set(qn('w:color'), '000000')
+            tcBorders.append(border)
+        tcPr.append(tcBorders)
+    
+    def process_line(self, line):
+        """Обрабатывает одну строку с тегом. Возвращает True, если это был тег."""
+        if line.startswith('<style'):
+            self.process_style_tag(line)
+            return True
+        elif line.startswith('<spacer'):
+            m = re.match(r'<spacer\s+height="([^"]+)"/>', line)
+            if m:
+                self.add_spacer(m.group(1))
+            return True
+        elif line.startswith('<para'):
+            m = re.match(r'<para(?:\s+([^>]*))?\s*>(.*?)</para>', line, re.DOTALL)
+            if m:
+                attrs_str = m.group(1) or ''
+                content = m.group(2)
+                attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', attrs_str))
+                self.render_paragraph(content, attrs)
+            return True
+        elif line.startswith('<image'):
+            m = re.match(r'<image\s+([^/]+)/>', line)
+            if m:
+                attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', m.group(1)))
+                self.render_image_tag(attrs)
+            return True
+        elif line.startswith('<toc'):
+            m = re.match(r'<toc\s+levels="([^"]+)"/>', line)
+            levels = m.group(1) if m else "1-3"
+            self.render_toc(levels)
+            return True
+        elif line.startswith('<table'):
+            # Многострочная таблица обрабатывается отдельно
+            return False
+        return False
+
+
+
+
+
+# ============================================================
+# TITLE PAGE GENERATOR (DSL рендерер)
+# ============================================================
+class TitlePageGenerator:
+    def __init__(self, doc, base_dir):
+        self.doc = doc
+        self.base_dir = base_dir
+        self.styles = {}
+        self.tag_renderer = TagRenderer(doc, base_dir)
+        self.variables = {}
+
+    def render_section(self, yaml_vars, dsl_text):
+        self.variables = {**self.variables, **yaml_vars}
+        
+        if yaml_vars.get('first_page_no_number'):
+            self._setup_first_page_footer()
+        
+        # Парсим стили
+        for m in re.finditer(r'<style\s+id="([^"]+)"\s+([^/]+)/>', dsl_text):
+            self.tag_renderer.styles[m.group(1)] = dict(
+                re.findall(r'([\w-]+)="([^"]+)"', m.group(2)))
+        dsl_text = re.sub(r'<style\s+[^/]+/>', '', dsl_text)
+        
+        # Preprocess
+        dsl_text = self._preprocess(dsl_text)
+        
+        # Рендер через tag_renderer
+        lines = dsl_text.split('\n')
+        i = 0
+        while i < len(lines):
+            line = lines[i].strip()
+            if not line or line.startswith('#'):
+                i += 1
+                continue
+            if line.startswith('<table'):
+                table_end = i
+                while table_end < len(lines) and not lines[table_end].strip().startswith('</table>'):
+                    table_end += 1
+                table_xml = '\n'.join(lines[i:table_end + 1])
+                self.tag_renderer.render_table(table_xml)
+                i = table_end + 1
+                continue
+            if self.tag_renderer.process_line(line):
+                i += 1
+                continue
+            i += 1
+
+    def _setup_first_page_footer(self):
+        """Делает особый колонтитул на первой странице (без номера)."""
+        section = self.doc.sections[0]
+        section.different_first_page_header_footer = True
+        first_footer = section.first_page_footer
+        first_footer.is_linked_to_previous = False
+        # Очищаем колонтитул первой страницы
+        for p in first_footer.paragraphs:
+            for run in p.runs:
+                run.text = ""
+
+    def _preprocess(self, text):
+        for_pattern = r'<for\s+list="([^"]+)"\s+var="([^"]+)">(.*?)</for>'
+        for _ in range(50):
+            if not re.search(for_pattern, text, re.DOTALL):
+                break
+            def replace_for(m):
+                list_name, var_name, body = m.group(1), m.group(2), m.group(3)
+                items = self.variables.get(list_name, [])
+                if not isinstance(items, list):
+                    items = [items]
+                result = []
+                for item in items:
+                    block = body
+                    if isinstance(item, dict):
+                        for key, value in item.items():
+                            block = block.replace(
+                                f'${var_name}.{key}$', str(value))
+                    else:
+                        block = block.replace(f'${var_name}$', str(item))
+                    result.append(block)
+                return '\n'.join(result)
+            text = re.sub(for_pattern, replace_for, text, flags=re.DOTALL)
+
+        if_pattern = r'<if\s+var="([^"]+)">(.*?)</if>'
+        for _ in range(50):
+            if not re.search(if_pattern, text, re.DOTALL):
+                break
+            def replace_if(m):
+                var_name, body = m.group(1), m.group(2)
+                value = self.variables.get(var_name)
+                if value is not None and value != '' and value is not False:
+                    return body
+                return ''
+            text = re.sub(if_pattern, replace_if, text, flags=re.DOTALL)
+        return text
+
+    def _render_document(self, text):
+        self.tag_renderer.set_variables(self.variables)
+        
+        lines = text.split('\n')
+        i = 0
+        while i < len(lines):
+            line = lines[i].strip()
+            if not line or line.startswith('#'):
+                i += 1
+                continue
+            
+            if line.startswith('<table'):
+                table_end = i
+                while table_end < len(lines) and not lines[table_end].strip().startswith('</table>'):
+                    table_end += 1
+                table_xml = '\n'.join(lines[i:table_end + 1])
+                self.tag_renderer.render_table(table_xml)
+                i = table_end + 1
+                continue
+            
+            if self.tag_renderer.process_line(line):
+                i += 1
+                continue
+            
+            i += 1
+
+
+# ============================================================
+# MARKDOWN GENERATOR
 # ============================================================
 class DocxGenerator:
-    def __init__(self, md_path):
+    def __init__(self, doc, md_path):
+        self.doc = doc
         self.md_path = md_path
         self.base_dir = os.path.dirname(os.path.abspath(md_path))
+        self.tag_renderer = TagRenderer(doc, self.base_dir)
 
         # Загружаем документ из нашего шаблона в памяти
-        TEMPLATE_STREAM.seek(0)
-        self.doc = Document(TEMPLATE_STREAM)
+        ## TEMPLATE_STREAM.seek(0)                        //delete??
+        ## self.doc = Document(TEMPLATE_STREAM)           //delete??
 
         self.bookmark_id = 1
         self.table_caption_pending = None
         self.table_counter = 0
         self.formula_counter = 1   # ADDED: counter for formula numbers
-
+    
+    def _substitute_variables(self, text, variables):
+        """
+        Заменяет {$variable$} на значения из YAML.
+        Синтаксис {$...$} не конфликтует с формулами $...$.
+        """
+        def replacer(match):
+            var_name = match.group(1)
+            if var_name in variables:
+                return str(variables[var_name])
+            return match.group(0)
+        
+        return re.sub(r'\{\$([A-Za-z_][A-Za-z0-9_]*)\$\}', replacer, text)
+    
     def apply_style(self, paragraph, name):
         if name in self.doc.styles:
             paragraph.style = self.doc.styles[name]
@@ -346,30 +853,40 @@ class DocxGenerator:
                 out += self.get_text(c["children"])
         return out
 
-    def render_inline(self, children, paragraph, bold=False, italic=False, underline=False):
+    def render_inline(self, children, paragraph,
+                      bold=False, italic=False, underline=False):
         for c in children:
             t = c["type"]
             if t == "text":
-                self._render_text(c.get("raw", ""), paragraph, bold, italic, underline)
+                self._render_text(c.get("raw", ""), paragraph,
+                                  bold, italic, underline)
             elif t == "strong":
-                self.render_inline(c["children"], paragraph, True, italic, underline)
+                self.render_inline(c["children"], paragraph,
+                                   True, italic, underline)
             elif t == "emphasis":
-                self.render_inline(c["children"], paragraph, bold, True, underline)
+                self.render_inline(c["children"], paragraph,
+                                   bold, True, underline)
             elif t == "codespan":
-                paragraph.add_run(c.get("raw", "")).font.name = "Courier New"
+                paragraph.add_run(c.get("raw", "")).font.name = \
+                    "Courier New"
             elif t == "link":
-                self.render_inline(c.get("children", []), paragraph, bold, italic, underline)
+                self.render_inline(c.get("children", []), paragraph,
+                                   bold, italic, underline)
             elif t == "image":
                 self.render_image(c)
 
     def _render_text(self, text, paragraph, bold, italic, underline):
         for part in re.split(r'(\+\+[^+]+\+\+)', text):
-            if part.startswith('++') and part.endswith('++') and len(part) > 4:
-                self._render_text_with_links(part[2:-2], paragraph, bold, italic, True)
+            if part.startswith('++') and part.endswith('++') \
+               and len(part) > 4:
+                self._render_text_with_links(
+                    part[2:-2], paragraph, bold, italic, True)
             else:
-                self._render_text_with_links(part, paragraph, bold, italic, underline)
+                self._render_text_with_links(
+                    part, paragraph, bold, italic, underline)
 
-    def _render_text_with_links(self, text, paragraph, bold, italic, underline):
+    def _render_text_with_links(self, text, paragraph,
+                                 bold, italic, underline):
         # ADDED: split by inline formulas $...$
         parts = re.split(r'(?<!\$)\$([^\$]+)\$(?!\$)', text)
         for i, part in enumerate(parts):
@@ -382,9 +899,12 @@ class DocxGenerator:
                     paragraph.add_run(f"[{part}]")
             else:
                 # Even indices are regular text with links
-                for link_part in re.split(r'(@(?:fig|tbl|eq)-[\w-]+)', part):
-                    if re.fullmatch(r'@(?:fig|tbl|eq)-[\w-]+', link_part):
-                        add_word_field(paragraph, f"REF {link_part[1:]} \\h")
+                for link_part in re.split(
+                        r'(@(?:fig|tbl|eq)-[\w-]+)', part):
+                    if re.fullmatch(
+                            r'@(?:fig|tbl|eq)-[\w-]+', link_part):
+                        add_word_field(paragraph,
+                                       f"REF {link_part[1:]} \\h")
                     elif link_part:
                         r = paragraph.add_run(link_part)
                         if bold:      r.bold = True
@@ -397,6 +917,7 @@ class DocxGenerator:
     # ============================================================
 
     def render_image(self, child):
+        """Рендерит картинку из Markdown с подписью и закладкой."""
         attrs = child.get("attrs", {})
         src = attrs.get("url", "")
 
@@ -409,8 +930,8 @@ class DocxGenerator:
 
         m = re.search(r"\{#([\w-]+)[^}]*\}", caption)
         mw = re.search(r"\bwidth=(\d+(?:[.,]\d+)?)", caption)
-        width_cm = float(mw.group(1).replace(",", ".")) if mw else IMAGE_WIDTH_CM
-
+        width_cm = float(mw.group(1).replace(",", ".")) \
+            if mw else IMAGE_WIDTH_CM
         p = self.doc.add_paragraph()
         self.apply_style(p, STYLE_IMAGE)
         p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -420,15 +941,14 @@ class DocxGenerator:
         try:
             p.add_run().add_picture(src, width=Cm(width_cm))
         except Exception as e:
-            # CHANGED: English message
             print(f"!!! Image not inserted ({src}): {e}")
 
         if m:
             text = caption.replace(m.group(0), "").strip()
             self.render_figure_caption(text, m.group(1))
 
-    def _caption(self, style_name, label, seq_name, text, center=False,
-                 space_before=14, space_after=14):
+    def _caption(self, style_name, label, seq_name, text,
+                 center=False, space_before=14, space_after=14):
         p = self.doc.add_paragraph()
         self.apply_style(p, style_name)
         p.paragraph_format.space_before = Pt(space_before)
@@ -457,13 +977,15 @@ class DocxGenerator:
 
     def render_figure_caption(self, text, label_id):
         self.pending_label = label_id
-        self._caption(STYLE_FIGURE_CAPTION, SEQ_FIGURE, SEQ_FIGURE, text,
-                      center=True, space_before=0, space_after=14)
+        self._caption(STYLE_FIGURE_CAPTION, SEQ_FIGURE, SEQ_FIGURE,
+                      text, center=True, space_before=0,
+                      space_after=14)
 
     def render_table_caption(self, text, label_id):
         self.pending_label = label_id
-        self._caption(STYLE_TABLE_CAPTION, SEQ_TABLE, SEQ_TABLE, text,
-                      center=False, space_before=14, space_after=0)
+        self._caption(STYLE_TABLE_CAPTION, SEQ_TABLE, SEQ_TABLE,
+                      text, center=False, space_before=14,
+                      space_after=0)
 
     # ADDED: render block formula $$...$$ with number on the right
     def render_formula_block(self, latex_str, label_id):
@@ -562,9 +1084,8 @@ class DocxGenerator:
         else:
             # Если подписи не было, вставляем дефолтную
             self.table_counter += 1
-            # Пустой текст, чтобы Word вывел просто "Таблица 1." (число подставит поле SEQ)
-            self.render_table_caption("", f"tbl-def-{self.table_counter}")
-
+            self.render_table_caption("",
+                                      f"tbl-def-{self.table_counter}")
         cols = max(len(r) for r in rows)
         for r in rows:
             r += [None] * (cols - len(r))
@@ -578,8 +1099,8 @@ class DocxGenerator:
                 try:
                     cell = table.cell(i, j)
                     is_empty = self._cell_is_empty(cell_ast)
-
-                    if is_empty and j > 0 and not self._cell_is_empty(row_cells[j - 1]):
+                    if is_empty and j > 0 and \
+                       not self._cell_is_empty(row_cells[j - 1]):
                         cell.merge(table.cell(i, j - 1))
                         continue
 
@@ -590,9 +1111,11 @@ class DocxGenerator:
                     # ИЗМЕНЕНО: Жестко задаем 0 см вместо None
                     p.paragraph_format.first_line_indent = Cm(0)
                     p.paragraph_format.line_spacing = 1.0
-                    p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER if i == 0 else WD_ALIGN_PARAGRAPH.LEFT
-
-                    if cell_ast is not None and "children" in cell_ast:
+                    p.paragraph_format.alignment = \
+                        WD_ALIGN_PARAGRAPH.CENTER if i == 0 \
+                        else WD_ALIGN_PARAGRAPH.LEFT
+                    if cell_ast is not None and \
+                       "children" in cell_ast:
                         self.render_inline(cell_ast["children"], p)
 
                         # Форматирование таблицы
@@ -601,7 +1124,6 @@ class DocxGenerator:
                             run.font.size = Pt(12)
                             run.bold = (i == 0)
                 except Exception as e:
-                    # CHANGED: English message
                     print(f"!!! Cell {i},{j}: {e}")
 
     def _cell_is_empty(self, cell_ast):
@@ -609,7 +1131,8 @@ class DocxGenerator:
             return True
         children = cell_ast.get("children", [])
         if not children:
-            return not (cell_ast.get("text") or cell_ast.get("raw") or "").strip()
+            return not (cell_ast.get("text") or
+                        cell_ast.get("raw") or "").strip()
         return not self.get_text(children).strip()
 
     # ============================================================
@@ -620,11 +1143,13 @@ class DocxGenerator:
         # ДОБАВЛЕНО: отдельный экземпляр нумерации на каждый список,
         # чтобы каждый нумерованный список начинался с 1, а не продолжал предыдущий
         numbering = self.doc.part.numbering_part.element
-        ids = [int(n.get(qn('w:numId'))) for n in numbering.findall(qn('w:num'))]
+        ids = [int(n.get(qn('w:numId')))
+               for n in numbering.findall(qn('w:num'))]
         new_id = max(ids) + 1 if ids else 1
         xml = (f'<w:num {nsdecls("w")} w:numId="{new_id}">'
                f'<w:abstractNumId w:val="{abstract_id}"/>'
-               f'<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>'
+               f'<w:lvlOverride w:ilvl="0">'
+               f'<w:startOverride w:val="1"/></w:lvlOverride>'
                f'</w:num>')
         numbering.append(parse_xml(xml))
         return new_id
@@ -650,8 +1175,10 @@ class DocxGenerator:
                     for old in pPr.findall(qn("w:numPr")):
                         pPr.remove(old)
                     pPr.append(parse_xml(
-                        f'<w:numPr {nsdecls("w")}><w:ilvl w:val="0"/><w:numId w:val="{num_id}"/></w:numPr>'))
-
+                        f'<w:numPr {nsdecls("w")}>'
+                        f'<w:ilvl w:val="0"/>'
+                        f'<w:numId w:val="{num_id}"/>'
+                        f'</w:numPr>'))
                     self.render_inline(block.get("children", []), p)
                 elif block["type"] == "list":
                     # вложенный список — тот же экземпляр нумерации
@@ -668,7 +1195,9 @@ class DocxGenerator:
             content = self.get_text(token.get("children", []))
 
             # ADDED: check for block formula $$...$$ {#label}
-            fm = re.match(r'^\$\$(.+?)\$\$\s*(?:\{#([\w-]+)\})?\s*$', content.strip())
+            fm = re.match(
+                r'^\$\$(.+?)\$\$\s*(?:\{#([\w-]+)\})?\s*$',
+                content.strip())
             if fm:
                 latex = fm.group(1).strip()
                 label = fm.group(2) or f"eq-{self.bookmark_id}"
@@ -693,14 +1222,14 @@ class DocxGenerator:
             level = token["attrs"]["level"]
             p = self.doc.add_paragraph()
             p.style = self.doc.styles[f"Heading {level}"]
-            self.render_inline(token.get("children", []), p, bold=True)
+            self.render_inline(token.get("children", []), p,
+                               bold=True)
             text = p.text.strip().lower()
-            if text in ("введение", "заключение", "список использованных источников"):
+            if text in ("введение", "заключение",
+                        "список использованных источников"):
                 p.style = self.doc.styles["ДопЗаголовок 1"]
-
         elif t == "list":
             self.render_list(token)
-
         elif t == "table":
             self.render_table(token)
             # Пустая строка после таблицы
@@ -711,13 +1240,15 @@ class DocxGenerator:
         if py_blocks:
             sandbox = make_sandbox(self.doc, self)
             run_blocks(py_blocks, sandbox)
-
-        md_text = md_text.replace("—»", "→").replace("-->", "→").replace("->", "→")
-        md_text = re.sub(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', r'\1- \2', md_text, flags=re.MULTILINE)
-        md_text = re.sub(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))', r'\1\n\n\2', md_text)
-
-        # Парсим ОДИН раз
-        md = mistune.create_markdown(renderer=None, plugins=["table", "strikethrough"])
+        md_text = md_text.replace("—»", "→").replace("-->", "→") \
+            .replace("->", "→")
+        md_text = re.sub(r'^([ \t]*)(?:[-–—•·*])([ \t]+)',
+                         r'\1- \2', md_text, flags=re.MULTILINE)
+        md_text = re.sub(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))',
+                         r'\1\n\n\2', md_text)
+        md = mistune.create_markdown(renderer=None,
+                                     plugins=["table",
+                                              "strikethrough"])
         tokens = list(md(md_text))
 
         # Подпись таблицы ставим ПЕРЕД таблицей
@@ -729,7 +1260,8 @@ class DocxGenerator:
             if (tok["type"] == "table"
                     and nxt is not None
                     and nxt["type"] == "paragraph"
-                    and self.get_text(nxt.get("children", [])).startswith(("Таблица: ", "Table: "))):
+                    and self.get_text(nxt.get("children", []))
+                       .startswith(("Таблица: ", "Table: "))):
                 reordered.append(nxt)   # сначала подпись
                 reordered.append(tok)   # потом таблица
                 i += 2
@@ -741,25 +1273,137 @@ class DocxGenerator:
         # Рендерим ОДИН раз
         for token in tokens:
             self.render_block(token)
+            
+    def render_mixed(self, text, variables=None):
+        if variables:
+            text = self._substitute_variables(text, variables)
+        
+        # парсим стили из текста
+        for m in re.finditer(r'<style\s+id="([^"]+)"\s+([^/]+)/>', text):
+            style_id = m.group(1)
+            attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', m.group(2)))
+            self.tag_renderer.styles[style_id] = attrs
+    
+        # удаляем теги стилей из текста
+        text = re.sub(r'<style\s+[^/]+/>', '', text)    
+        
+        lines = text.split('\n')
+        md_buffer = []
+        i = 0
+        
+        def flush_markdown():
+            if md_buffer:
+                md_text = '\n'.join(md_buffer)
 
-        out = os.path.splitext(self.md_path)[0] + ".docx"
+                # обработка Python-блоков
+                md_text, py_blocks = py_extract(md_text)
+                if py_blocks:
+                    sandbox = make_sandbox(self.doc, self)
+                    run_blocks(py_blocks, sandbox)
+                        
+                # Преобразования как в методе render()
+                md_text = md_text.replace("—»", "→").replace("-->", "→").replace("->", "→")
+                md_text = re.sub(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', r'\1- \2', md_text, flags=re.MULTILINE)
+                md_text = re.sub(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))', r'\1\n\n\2', md_text)
+                
+                # Парсинг
+                md = mistune.create_markdown(renderer=None, plugins=["table", "strikethrough"])
+                tokens = list(md(md_text))
+                
+                # Подпись таблицы ставим ПЕРЕД таблицей
+                reordered = []
+                j = 0
+                while j < len(tokens):
+                    tok = tokens[j]
+                    nxt = tokens[j + 1] if j + 1 < len(tokens) else None
+                    if (tok["type"] == "table"
+                            and nxt is not None
+                            and nxt["type"] == "paragraph"
+                            and self.get_text(nxt.get("children", []))
+                               .startswith(("Таблица: ", "Table: "))):
+                        reordered.append(nxt)
+                        reordered.append(tok)
+                        j += 2
+                    else:
+                        reordered.append(tok)
+                        j += 1
+                tokens = reordered
+                
+                # Рендерим
+                for token in tokens:
+                    self.render_block(token)
+                
+                md_buffer.clear()   
+        while i < len(lines):
+            line = lines[i].strip()
+            if line.startswith('<table'):
+                flush_markdown()
+                table_end = i
+                while i < len(lines) and not lines[i].strip().startswith('</table>'):
+                    i += 1
+                table_xml = '\n'.join(lines[i:table_end + 1])
+                self.tag_renderer.render_table(table_xml)
+                i += 1
+                continue
+            if self.tag_renderer.process_line(line):
+                flush_markdown()
+                i += 1
+                continue
+            md_buffer.append(lines[i])
+            i += 1
+        
+        flush_markdown()
 
-        # Закрываем файл, если открыт в Word
+# ============================================================
+# УНИФИЦИРОВАННЫЙ ГЕНЕРАТОР
+# ============================================================
+class UnifiedGenerator:
+    def __init__(self, input_file):
+        self.input_file = input_file
+        self.base_dir = os.path.dirname(os.path.abspath(input_file))
+        with open(input_file, 'r', encoding='utf-8') as f:
+            self.text = f.read()
+        self.doc = None  # создадим позже
+
+    def _detect_legacy_mode(self):
+        """
+        Определяет, является ли файл чистым markdown (старый режим).
+        Старый режим = нет YAML в начале, нет маркера <!-- md -->, нет DSL-тегов.
+        """
+        has_yaml = re.match(r'^---\s*\n', self.text) is not None
+        has_md_marker = '<!-- md -->' in self.text
+        has_dsl_tags = re.search(
+            r'<(para|style|table|spacer|image|toc|for|if)\b',
+            self.text
+        ) is not None
+        return not has_yaml and not has_md_marker and not has_dsl_tags
+
+    def process(self):
+        out = os.path.splitext(self.input_file)[0] + ".docx"
+        sections = parse_file_sections(self.text)
+        
+        TEMPLATE_STREAM.seek(0)
+        self.doc = Document(TEMPLATE_STREAM)
+        md_gen = DocxGenerator(self.doc, self.input_file)
+        
+        for i, (sec_type, yaml_vars, content) in enumerate(sections):
+            # Разрыв для всех секций, кроме первой
+            if i > 0:
+                self.doc.add_page_break()
+            
+            # Рендерим контент (даже если пустой — разрыв уже добавлен)
+            if content:
+                md_gen.render_mixed(content, variables=yaml_vars)
+        
         if not close_word_file(out):
-            # CHANGED: English message
             print("  [!] Cannot save. Close the file.")
             sys.exit(1)
-
-        self.doc.save(out)
         
-        # CHANGED: English message
+        self.doc.save(out)
         print(f"Saved: {out}")
-
-
         try:
             os.startfile(out)
         except Exception as e:
-            # CHANGED: English message
             print(f"  [!] Failed to open file: {e}")
 
 def close_word_file(filepath):
@@ -781,25 +1425,15 @@ def close_word_file(filepath):
                 return True
         return False
     except ImportError:
-        # CHANGED: English message
         print(f"  [!] File '{os.path.basename(filepath)}' is open in Word. Close it.")
         return False
     except Exception as e:
-        # CHANGED: English message
         print(f"  [!] Failed to close file via Word: {e}")
         return False
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        # CHANGED: English message
-        print("Usage: py -3.13 md_to_docx.py input.md")
+        print("Usage: py -3.13 unified_generator.py input_file")
         sys.exit(1)
-
     input_file = sys.argv[1]
-    if not os.path.splitext(input_file)[1]:
-        input_file += ".md"
-
-    with open(input_file, "r", encoding="utf-8") as f:
-        text = f.read()
-
-    DocxGenerator(input_file).render(text)
+    UnifiedGenerator(input_file).process()
