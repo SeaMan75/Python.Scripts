@@ -67,8 +67,7 @@ if HAS_FORMULAS and MML2OMML_PATH is None:
     HAS_FORMULAS = False
     print("  [!] MML2OMML.XSL not found. Formulas will be skipped.")
 
-
-# ADDED: convert LaTeX string to Word OMML XML element
+# convert LaTeX string to Word OMML XML element
 def latex_to_omml(latex_str):
     """Convert LaTeX to native Word OMML element using Microsoft's XSLT."""
     if not HAS_FORMULAS:
@@ -1402,6 +1401,26 @@ class DocxGenerator:
             i += 1
         
         flush_markdown()
+
+    def replace_placeholder(self, placeholder, text, bold=False):
+        """Заменяет плейсхолдер на текст, сохраняя форматирование остального абзаца."""
+        for paragraph in self.doc.paragraphs:
+            if placeholder in paragraph.text:
+                # Ищем конкретный run, где находится плейсхолдер
+                for run in paragraph.runs:
+                    if placeholder in run.text:
+                        run.text = run.text.replace(placeholder, text)
+                        if bold:
+                            run.bold = True
+                        return True
+                
+                # Фоллбэк: если плейсхолдер размазан по нескольким runs
+                original_text = paragraph.text
+                paragraph.clear()
+                run = paragraph.add_run(original_text.replace(placeholder, text))
+                run.bold = bold
+                return True
+        return False  
 
 # ============================================================
 # УНИФИЦИРОВАННЫЙ ГЕНЕРАТОР
