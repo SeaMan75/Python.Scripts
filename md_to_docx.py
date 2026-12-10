@@ -1,24 +1,4 @@
 # -*- coding: utf-8 -*-
-"""unified_generator.py — YAML+DSL template + Markdown -> DOCX
-
-Usage: py -3.13 unified_generator.py input.tpl
-
-Формат файла:
-  ---
-  yaml: для секции шаблона
-  ---
-  <style .../>
-  <para ...>...</para>
-  ---
-  yaml: для следующей секции
-  ---
-  <para ...>...</para>
-  <!-- md -->
-  # Markdown начинается здесь
-  <toc levels="1-3"/>
-  ## Заголовок
-  Текст...
-"""
 
 import os
 import re
