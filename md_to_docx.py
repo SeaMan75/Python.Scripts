@@ -64,11 +64,8 @@ RE_IMAGE_WIDTH      = re.compile(r'\bwidth=(\d+(?:[.,]\d+)?)')
 RE_TABLE_PREFIX     = re.compile(r'^(Таблица: |Table: )')
 RE_MD_BULLET        = re.compile(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', re.MULTILINE)
 RE_MD_LIST_SPACING  = re.compile(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))')
-
-
-
-
-
+LEGACY_YAML      = re.compile(r'^---\s*\n')
+RE_LEGACY_DSL       = re.compile(r'<(para|style|table|spacer|image|toc|for|if)\b')
 
 
 # ADDED: search for MML2OMML.XSL in typical Office install locations
@@ -390,9 +387,8 @@ def add_toc_field(paragraph, levels="1-3"):
 # ПАРСЕР ФАЙЛА НА СЕКЦИИ
 # ============================================================
 def parse_file_sections(text):
-    """Делит файл на секции по YAML-блокам."""
-    yaml_pattern = re.compile(r'^---\s*\n(.*?)^---\s*$', re.DOTALL | re.MULTILINE)
-    matches = list(yaml_pattern.finditer(text))
+    # Делит файл на секции по YAML-блокам
+    matches = list(RE_YAML_BLOCK.finditer(text))
     
     if not matches:
         return [('mixed', {}, text)]
@@ -450,11 +446,11 @@ class TagRenderer:
         return text 
     
     def process_style_tag(self, line):
-        """Обрабатывает тег <style>."""
-        m = re.match(r'<style\s+id="([^"]+)"\s+([^/]+)/>', line)
+        # Обрабатывает тег <style>
+        m = RE_STYLE_TAG.match(line)
         if m:
             style_id = m.group(1)
-            attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', m.group(2)))
+            attrs = dict(RE_ATTRS.findall(m.group(2)))
             self.styles[style_id] = attrs
     
     def resolve_style(self, style_id):
@@ -468,8 +464,8 @@ class TagRenderer:
         return style
     
     def parse_length(self, length_str):
-        """Парсит длину (3cm, 12pt, 1in)."""
-        m = re.match(r'(\d+(?:[.,]\d+)?)(cm|pt|in)', length_str)
+        # Парсит длину (3cm, 12pt, 1in)
+        m = RE_LENGTH.match(length_str)
         if not m:
             return Cm(1)
         value = float(m.group(1).replace(',', '.'))
@@ -501,7 +497,7 @@ class TagRenderer:
         p.paragraph_format.space_after = Pt(spacing)
 
         # Парсинг inline-тегов <b>, <i>, <u>
-        parts = re.split(r'(<b>.*?</b>|<i>.*?</i>|<u>.*?</u>)', content, flags=re.DOTALL)
+        parts = RE_INLINE_HTML.split(content)
         for part in parts:
             is_bold = part.startswith('<b>') and part.endswith('</b>')
             is_italic = part.startswith('<i>') and part.endswith('</i>')
@@ -565,18 +561,18 @@ class TagRenderer:
         add_toc_field(p2, levels)
     
     def render_table(self, table_xml):
-        """Рендерит таблицу."""
+        # Рендерит таблицу
         table_xml = self._replace_variables(table_xml)
-        table_match = re.match(r'<table\s+([^>]+)>', table_xml.split('\n')[0])
+        table_match = RE_TABLE_OPEN.match(table_xml.split('\n')[0])
         table_attrs = {}
         if table_match:
-            table_attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', table_match.group(1)))
+            table_attrs = dict(RE_ATTRS.findall(table_match.group(1)))
         cols = int(table_attrs.get('cols', '2'))
         table = self.doc.add_table(rows=0, cols=cols)
         table.alignment = WD_ALIGN_PARAGRAPH.CENTER
         
         rows_data = []
-        for m in re.finditer(r'<row>(.*?)</row>', table_xml, re.DOTALL):
+        for m in RE_TABLE_ROW.finditer(table_xml):
             rows_data.append(m.group(1))
         for _ in rows_data:
             table.add_row()
@@ -584,16 +580,15 @@ class TagRenderer:
         occupied = [[0] * cols for _ in range(len(rows_data))]
         
         for row_idx, row_content in enumerate(rows_data):
-            cell_pattern = r'<cell\s+([^>]*?)>(.*?)</cell>'
             col_idx = 0
-            for cell_match in re.finditer(cell_pattern, row_content, re.DOTALL):
+            for cell_match in RE_TABLE_CELL.finditer(row_content):
                 while col_idx < cols and occupied[row_idx][col_idx] > 0:
                     occupied[row_idx][col_idx] -= 1
                     col_idx += 1
                 if col_idx >= cols:
                     break
                 
-                cell_attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', cell_match.group(1)))
+                cell_attrs = dict(RE_ATTRS.findall(cell_match.group(1)))
                 cell_content = cell_match.group(2)
                 rowspan = int(cell_attrs.get('rowspan', '1'))
                 colspan = int(cell_attrs.get('colspan', '1'))
@@ -632,16 +627,16 @@ class TagRenderer:
         tblPr.append(borders)
     
     def _render_cell_content(self, cell, content, attrs):
-        """Рендерит содержимое ячейки."""
+        # Рендерит содержимое ячейки
         content = self._replace_variables(content)
-        parts = re.split(r'<br\s*/?>', content)
+        parts = RE_CELL_BR.split(content)
         align_map = {
             'center': WD_ALIGN_PARAGRAPH.CENTER,
             'left': WD_ALIGN_PARAGRAPH.LEFT,
             'right': WD_ALIGN_PARAGRAPH.RIGHT
         }
         for part_idx, part in enumerate(parts):
-            small_match = re.match(r'^\s*<small>(.*?)</small>\s*$', part, re.DOTALL)
+            small_match = RE_CELL_SMALL.match(part)
             is_small = small_match is not None
             text = small_match.group(1) if small_match else part
             text = text.strip()
@@ -708,15 +703,14 @@ class TagRenderer:
         elif line.startswith('<para'):
             m = RE_PARA_TAG.match(line)
             if m:
-                attrs_str = m.group(1) or ''
-                content = m.group(2)
-                attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', attrs_str))
-                self.render_paragraph(content, attrs)
-            return True
+                attrs = dict(RE_ATTRS.findall(m.group(1) or ''))
+                self.render_paragraph(m.group(2), attrs)
+                return True
+            return False
         elif line.startswith('<image'):
             m = RE_IMAGE_TAG.match(line)
             if m:
-                attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', m.group(1)))
+                attrs = dict(RE_ATTRS.findall(m.group(1)))
                 self.render_image_tag(attrs)
             return True
         elif line.startswith('<toc'):
@@ -747,10 +741,10 @@ class TitlePageGenerator:
             self._setup_first_page_footer()
         
         # Парсим стили
-        for m in re.finditer(r'<style\s+id="([^"]+)"\s+([^/]+)/>', dsl_text):
+        for m in RE_STYLE_TAG.finditer(dsl_text):
             self.tag_renderer.styles[m.group(1)] = dict(
-                re.findall(r'([\w-]+)="([^"]+)"', m.group(2)))
-        dsl_text = re.sub(r'<style\s+[^/]+/>', '', dsl_text)
+                RE_ATTRS.findall(m.group(2)))
+        dsl_text = RE_STYLE_STRIP.sub('', dsl_text)
         
         # Preprocess
         dsl_text = self._preprocess(dsl_text)
@@ -788,9 +782,8 @@ class TitlePageGenerator:
                 run.text = ""
 
     def _preprocess(self, text):
-        for_pattern = r'<for\s+list="([^"]+)"\s+var="([^"]+)">(.*?)</for>'
         for _ in range(50):
-            if not re.search(for_pattern, text, re.DOTALL):
+            if not RE_FOR_BLOCK.search(text):
                 break
             def replace_for(m):
                 list_name, var_name, body = m.group(1), m.group(2), m.group(3)
@@ -808,11 +801,10 @@ class TitlePageGenerator:
                         block = block.replace(f'${var_name}$', str(item))
                     result.append(block)
                 return '\n'.join(result)
-            text = re.sub(for_pattern, replace_for, text, flags=re.DOTALL)
+            text = RE_FOR_BLOCK.sub(replace_for, text)
 
-        if_pattern = r'<if\s+var="([^"]+)">(.*?)</if>'
         for _ in range(50):
-            if not re.search(if_pattern, text, re.DOTALL):
+            if not RE_IF_BLOCK.search(text):
                 break
             def replace_if(m):
                 var_name, body = m.group(1), m.group(2)
@@ -820,7 +812,7 @@ class TitlePageGenerator:
                 if value is not None and value != '' and value is not False:
                     return body
                 return ''
-            text = re.sub(if_pattern, replace_if, text, flags=re.DOTALL)
+            text = RE_IF_BLOCK.sub(replace_if, text)
         return text
 
     def _render_document(self, text):
@@ -1271,17 +1263,15 @@ class DocxGenerator:
             # Пустая строка после таблицы
             self.doc.add_paragraph()
 
-    def render(self, md_text):
+    def _render_markdown_chunk(self, md_text):
+        # Нормализует кусок Markdown, ставит подписи перед таблицами и рендерит блоки."""
         md_text, py_blocks = py_extract(md_text)
         if py_blocks:
             sandbox = make_sandbox(self.doc, self)
             run_blocks(py_blocks, sandbox)
-        md_text = md_text.replace("—»", "→").replace("-->", "→") \
-            .replace("->", "→")
-        md_text = re.sub(r'^([ \t]*)(?:[-–—•·*])([ \t]+)',
-                         r'\1- \2', md_text, flags=re.MULTILINE)
-        md_text = re.sub(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))',
-                         r'\1\n\n\2', md_text)
+        md_text = md_text.replace("—»", "→").replace("-->", "→").replace("->", "→")
+        md_text = RE_MD_BULLET.sub(r'\1- \2', md_text)
+        md_text = RE_MD_LIST_SPACING.sub(r'\1\n\n\2', md_text)
         md = mistune.create_markdown(renderer=None,
                                      plugins=["table",
                                               "strikethrough"])
@@ -1289,10 +1279,10 @@ class DocxGenerator:
 
         # Подпись таблицы ставим ПЕРЕД таблицей
         reordered = []
-        i = 0
-        while i < len(tokens):
-            tok = tokens[i]
-            nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            nxt = tokens[idx + 1] if idx + 1 < len(tokens) else None
             if (tok["type"] == "table"
                     and nxt is not None
                     and nxt["type"] == "paragraph"
@@ -1300,17 +1290,22 @@ class DocxGenerator:
                        .startswith(("Таблица: ", "Table: "))):
                 reordered.append(nxt)   # сначала подпись
                 reordered.append(tok)   # потом таблица
-                i += 2
+                idx += 2
             else:
                 reordered.append(tok)
-                i += 1
-        tokens = reordered
+                idx += 1
 
         # Рендерим ОДИН раз
-        for token in tokens:
+        for token in reordered:
             self.render_block(token)
             
-    # TODO: reg
+    def render(self, md_text):
+        md_text, py_blocks = py_extract(md_text)
+        if py_blocks:
+            sandbox = make_sandbox(self.doc, self)
+            run_blocks(py_blocks, sandbox)
+        self._render_markdown_chunk(md_text)
+    
     def render_mixed(self, text, variables=None):
         if variables:
             text = self._substitute_variables(text, variables)
@@ -1318,13 +1313,13 @@ class DocxGenerator:
             self.tag_renderer.set_variables(variables)
         
         # парсим стили из текста
-        for m in re.finditer(RE_STYLE_TAG, text):
+        for m in RE_STYLE_TAG.finditer(text):
             style_id = m.group(1)
-            attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', m.group(2)))
+            attrs = dict(RE_ATTRS.findall(m.group(2)))
             self.tag_renderer.styles[style_id] = attrs
     
         # удаляем теги стилей из текста
-        text = re.sub(r'<style\s+[^/]+/>', '', text)    
+        text = RE_STYLE_STRIP.sub('', text)    
         
         lines = text.split('\n')
         md_buffer = []
@@ -1332,41 +1327,9 @@ class DocxGenerator:
         
         def flush_markdown():
             if md_buffer:
-                md_text = '\n'.join(md_buffer)
-
-                # Преобразования как в методе render()
-                md_text = md_text.replace("—»", "→").replace("-->", "→").replace("->", "→")
-                md_text = RE_MD_BULLET.sub(r'\1- \2', md_text)
-                md_text = RE_MD_LIST_SPACING.sub(r'\1\n\n\2', md_text)
-                
-                # Парсинг
-                md = mistune.create_markdown(renderer=None, plugins=["table", "strikethrough"])
-                tokens = list(md(md_text))
-                
-                # Подпись таблицы ставим ПЕРЕД таблицей
-                reordered = []
-                j = 0
-                while j < len(tokens):
-                    tok = tokens[j]
-                    nxt = tokens[j + 1] if j + 1 < len(tokens) else None
-                    if (tok["type"] == "table"
-                            and nxt is not None
-                            and nxt["type"] == "paragraph"
-                            and self.get_text(nxt.get("children", []))
-                               .startswith(("Таблица: ", "Table: "))):
-                        reordered.append(nxt)
-                        reordered.append(tok)
-                        j += 2
-                    else:
-                        reordered.append(tok)
-                        j += 1
-                tokens = reordered
-                
-                # Рендерим
-                for token in tokens:
-                    self.render_block(token)
-                
+                self._render_markdown_chunk('\n'.join(md_buffer))
                 md_buffer.clear()   
+        
         while i < len(lines):
             line = lines[i].strip()
             
@@ -1384,7 +1347,6 @@ class DocxGenerator:
                     try:
                         sandbox = {'doc': self.doc, 'gen': self}
                         exec(script_code, sandbox)
-                        
                     except Exception as e:
                         print(f"  [!] Script error: {e}")
                         traceback.print_exc()
@@ -1399,17 +1361,17 @@ class DocxGenerator:
                 while para_end < len(lines) and '</para>' not in lines[para_end]:
                     para_end += 1
                 
-                # Собираем всё в одну строку
-                para_xml = '\n'.join(lines[i:para_end+1])
+                para_xml = '\n'.join(lines[i:para_end + 1])
                 
-                m = re.match(r'<para(?:\s+([^>]*))?\s*>(.*?)</para>', para_xml, re.DOTALL)
+                m = RE_PARA_TAG.match(para_xml)
                 if m:
                     attrs_str = m.group(1) or ''
                     content = m.group(2)
-                    attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', attrs_str))
+                    attrs = dict(RE_ATTRS.findall(attrs_str))
                     self.tag_renderer.render_paragraph(content, attrs)
                 i = para_end + 1
                 continue    
+
             elif line.startswith('<table'):
                 flush_markdown()
                 table_end = i
@@ -1419,6 +1381,7 @@ class DocxGenerator:
                 self.tag_renderer.render_table(table_xml)
                 i = table_end + 1
                 continue
+
             elif line.startswith(('<style', '<spacer', '<image', '<toc')):
                 flush_markdown()
                 self.tag_renderer.process_line(line)
@@ -1466,12 +1429,9 @@ class UnifiedGenerator:
         Определяет, является ли файл чистым markdown (старый режим).
         Старый режим = нет YAML в начале, нет маркера <!-- md -->, нет DSL-тегов.
         """
-        has_yaml = re.match(r'^---\s*\n', self.text) is not None
+        has_yaml = RE_LEGACY_YAML.match(self.text) is not None
         has_md_marker = '<!-- md -->' in self.text
-        has_dsl_tags = re.search(
-            r'<(para|style|table|spacer|image|toc|for|if)\b',
-            self.text
-        ) is not None
+        has_dsl_tags = RE_LEGACY_DSL.search(self.text) is not None
         return not has_yaml and not has_md_marker and not has_dsl_tags
 
     def process(self):
