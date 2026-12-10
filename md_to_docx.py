@@ -5,6 +5,7 @@ import re
 import sys
 import io
 import urllib.parse
+import traceback
 
 import yaml
 import mistune
@@ -26,6 +27,48 @@ try:
 except ImportError:
     HAS_FORMULAS = False
     print("  [!] latex2mathml or lxml not installed. Formulas will be skipped.")
+
+# ============================================================
+# РЕГУЛЯРНЫЕ ВЫРАЖЕНИЯ
+# ============================================================
+# Секции и переменные
+RE_YAML_BLOCK       = re.compile(r'^---\s*\n(.*?)^---\s*$', re.DOTALL | re.MULTILINE)
+RE_VAR_SUB          = re.compile(r'\{\$([A-Za-z_][A-Za-z0-9_]*)\$\}')
+RE_FOR_BLOCK        = re.compile(r'<for\s+list="([^"]+)"\s+var="([^"]+)">(.*?)</for>', re.DOTALL)
+RE_IF_BLOCK         = re.compile(r'<if\s+var="([^"]+)">(.*?)</if>', re.DOTALL)
+
+# DSL-теги и атрибуты
+RE_ATTRS            = re.compile(r'([\w-]+)="([^"]+)"')
+RE_STYLE_TAG        = re.compile(r'<style\s+id="([^"]+)"\s+(.*?)/?>')
+RE_STYLE_STRIP      = re.compile(r'<style\s+.*?/?>')
+RE_SPACER_TAG       = re.compile(r'<spacer\s+height="([^"]+)"/>')
+RE_PARA_TAG         = re.compile(r'<para(?:\s+([^>]*))?\s*>(.*?)</para>', re.DOTALL)
+RE_IMAGE_TAG        = re.compile(r'<image\s+(.*?)/?>')
+RE_TOC_TAG          = re.compile(r'<toc\s+levels="([^"]+)"/>')
+RE_LENGTH           = re.compile(r'(\d+(?:[.,]\d+)?)(cm|pt|in)')
+RE_INLINE_HTML      = re.compile(r'(<b>.*?</b>|<i>.*?</i>|<u>.*?</u>)', re.DOTALL)
+RE_TABLE_OPEN       = re.compile(r'<table\s+([^>]+)>')
+RE_TABLE_ROW        = re.compile(r'<row>(.*?)</row>', re.DOTALL)
+RE_TABLE_CELL       = re.compile(r'<cell\s+([^>]*?)>(.*?)</cell>', re.DOTALL)
+RE_CELL_BR          = re.compile(r'<br\s*/?>')
+RE_CELL_SMALL       = re.compile(r'^\s*<small>(.*?)</small>\s*$', re.DOTALL)
+
+# Markdown, формулы, ссылки и подписи
+RE_UNDERLINE        = re.compile(r'(\+\+[^+]+\+\+)')
+RE_INLINE_MATH      = re.compile(r'(?<!\$)\$([^\$]+)\$(?!\$)')
+RE_BLOCK_MATH       = re.compile(r'^\$\$(.+?)\$\$\s*(?:\{#([\w-]+)\})?\s*$')
+RE_CROSS_REF_SPLIT  = re.compile(r'(@(?:fig|tbl|eq)-[\w-]+)')
+RE_CROSS_REF_FULL   = re.compile(r'@(?:fig|tbl|eq)-[\w-]+')
+RE_CAPTION_ID       = re.compile(r'\{#([\w-]+)[^}]*\}')
+RE_IMAGE_WIDTH      = re.compile(r'\bwidth=(\d+(?:[.,]\d+)?)')
+RE_TABLE_PREFIX     = re.compile(r'^(Таблица: |Table: )')
+RE_MD_BULLET        = re.compile(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', re.MULTILINE)
+RE_MD_LIST_SPACING  = re.compile(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))')
+
+
+
+
+
 
 
 # ADDED: search for MML2OMML.XSL in typical Office install locations
@@ -658,12 +701,12 @@ class TagRenderer:
             self.process_style_tag(line)
             return True
         elif line.startswith('<spacer'):
-            m = re.match(r'<spacer\s+height="([^"]+)"/>', line)
+            m = RE_SPACER_TAG.match(line)
             if m:
                 self.add_spacer(m.group(1))
             return True
         elif line.startswith('<para'):
-            m = re.match(r'<para(?:\s+([^>]*))?\s*>(.*?)</para>', line, re.DOTALL)
+            m = RE_PARA_TAG.match(line)
             if m:
                 attrs_str = m.group(1) or ''
                 content = m.group(2)
@@ -671,24 +714,20 @@ class TagRenderer:
                 self.render_paragraph(content, attrs)
             return True
         elif line.startswith('<image'):
-            m = re.match(r'<image\s+([^/]+)/>', line)
+            m = RE_IMAGE_TAG.match(line)
             if m:
                 attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', m.group(1)))
                 self.render_image_tag(attrs)
             return True
         elif line.startswith('<toc'):
-            m = re.match(r'<toc\s+levels="([^"]+)"/>', line)
+            m = RE_TOC_TAG.match(line)
             levels = m.group(1) if m else "1-3"
             self.render_toc(levels)
             return True
         elif line.startswith('<table'):
-            # Многострочная таблица обрабатывается отдельно
+            # TODO: Многострочная таблица обрабатывается отдельно
             return False
         return False
-
-
-
-
 
 # ============================================================
 # TITLE PAGE GENERATOR (DSL рендерер)
@@ -840,8 +879,8 @@ class DocxGenerator:
             if var_name in variables:
                 return str(variables[var_name])
             return match.group(0)
-        
-        return re.sub(r'\{\$([A-Za-z_][A-Za-z0-9_]*)\$\}', replacer, text)
+      
+        return RE_VAR_SUB.sub(replacer, text)
     
     def apply_style(self, paragraph, name):
         if name in self.doc.styles:
@@ -879,7 +918,7 @@ class DocxGenerator:
                 self.render_image(c)
 
     def _render_text(self, text, paragraph, bold, italic, underline):
-        for part in re.split(r'(\+\+[^+]+\+\+)', text):
+        for part in RE_UNDERLINE.split(text):
             if part.startswith('++') and part.endswith('++') \
                and len(part) > 4:
                 self._render_text_with_links(
@@ -890,8 +929,8 @@ class DocxGenerator:
 
     def _render_text_with_links(self, text, paragraph,
                                  bold, italic, underline):
-        # ADDED: split by inline formulas $...$
-        parts = re.split(r'(?<!\$)\$([^\$]+)\$(?!\$)', text)
+        parts = RE_INLINE_MATH.split(text)
+        
         for i, part in enumerate(parts):
             if i % 2 == 1:  # Odd indices are formulas
                 omml = latex_to_omml(part)
@@ -902,18 +941,14 @@ class DocxGenerator:
                     paragraph.add_run(f"[{part}]")
             else:
                 # Even indices are regular text with links
-                for link_part in re.split(
-                        r'(@(?:fig|tbl|eq)-[\w-]+)', part):
-                    if re.fullmatch(
-                            r'@(?:fig|tbl|eq)-[\w-]+', link_part):
-                        add_word_field(paragraph,
-                                       f"REF {link_part[1:]} \\h")
+                for link_part in RE_CROSS_REF_SPLIT.split(part):
+                    if RE_CROSS_REF_FULL.fullmatch(link_part):
+                        add_word_field(paragraph, f"REF {link_part[1:]} \\h")
                     elif link_part:
                         r = paragraph.add_run(link_part)
                         if bold:      r.bold = True
                         if italic:    r.italic = True
                         if underline: r.underline = True
-
 
     # ============================================================
     # ИЗОБРАЖЕНИЯ И ПОДПИСИ
@@ -931,10 +966,10 @@ class DocxGenerator:
             src = os.path.join(self.base_dir, src)
         caption = self.get_text(child.get("children", []))
 
-        m = re.search(r"\{#([\w-]+)[^}]*\}", caption)
-        mw = re.search(r"\bwidth=(\d+(?:[.,]\d+)?)", caption)
-        width_cm = float(mw.group(1).replace(",", ".")) \
-            if mw else IMAGE_WIDTH_CM
+        m = RE_CAPTION_ID.search(caption)
+        mw = RE_IMAGE_WIDTH.search(caption)
+
+        width_cm = float(mw.group(1).replace(",", ".")) if mw else IMAGE_WIDTH_CM
         p = self.doc.add_paragraph()
         self.apply_style(p, STYLE_IMAGE)
         p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -1197,10 +1232,8 @@ class DocxGenerator:
         if t == "paragraph":
             content = self.get_text(token.get("children", []))
 
-            # ADDED: check for block formula $$...$$ {#label}
-            fm = re.match(
-                r'^\$\$(.+?)\$\$\s*(?:\{#([\w-]+)\})?\s*$',
-                content.strip())
+            # check for block formula $$...$$ {#label}
+            fm = RE_BLOCK_MATH.match(content.strip())
             if fm:
                 latex = fm.group(1).strip()
                 label = fm.group(2) or f"eq-{self.bookmark_id}"
@@ -1208,8 +1241,8 @@ class DocxGenerator:
                 return
 
             if content.startswith(("Таблица: ", "Table: ")):
-                text = re.sub(r"^(Таблица: |Table: )", "", content)
-                m = re.search(r"\{#([\w-]+)\}", text)
+                text = RE_TABLE_PREFIX.sub("", content)
+                m = RE_CAPTION_ID.search(text)
                 label = m.group(1) if m else f"tbl-{self.bookmark_id}"
                 text = text.replace(m.group(0), "").strip() if m else text
 
@@ -1277,6 +1310,7 @@ class DocxGenerator:
         for token in tokens:
             self.render_block(token)
             
+    # TODO: reg
     def render_mixed(self, text, variables=None):
         if variables:
             text = self._substitute_variables(text, variables)
@@ -1284,7 +1318,7 @@ class DocxGenerator:
             self.tag_renderer.set_variables(variables)
         
         # парсим стили из текста
-        for m in re.finditer(r'<style\s+id="([^"]+)"\s+([^/]+)/>', text):
+        for m in re.finditer(RE_STYLE_TAG, text):
             style_id = m.group(1)
             attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', m.group(2)))
             self.tag_renderer.styles[style_id] = attrs
@@ -1302,8 +1336,8 @@ class DocxGenerator:
 
                 # Преобразования как в методе render()
                 md_text = md_text.replace("—»", "→").replace("-->", "→").replace("->", "→")
-                md_text = re.sub(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', r'\1- \2', md_text, flags=re.MULTILINE)
-                md_text = re.sub(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))', r'\1\n\n\2', md_text)
+                md_text = RE_MD_BULLET.sub(r'\1- \2', md_text)
+                md_text = RE_MD_LIST_SPACING.sub(r'\1\n\n\2', md_text)
                 
                 # Парсинг
                 md = mistune.create_markdown(renderer=None, plugins=["table", "strikethrough"])
@@ -1335,22 +1369,16 @@ class DocxGenerator:
                 md_buffer.clear()   
         while i < len(lines):
             line = lines[i].strip()
-
+            
             # обработка <script="p">...</script>
             if line.startswith('<script'):
                 flush_markdown()
 
-                script_end = i
-                while i < len(lines) and not lines[i].strip().startswith('</script>'):
-                    i += 1
-                script_code = '\n'.join(lines[i+1:script_end]) if i > script_end else ''
-                # Собираем код между тегами
-                script_lines = []
-                j = script_end + 1
-                while j < len(lines) and not lines[j].strip().startswith('</script>'):
-                    script_lines.append(lines[j])
-                    j += 1
-                script_code = '\n'.join(script_lines)
+                script_end = i + 1
+                while script_end < len(lines) and not lines[script_end].strip().startswith('</script>'):
+                    script_end += 1
+                
+                script_code = '\n'.join(lines[i + 1:script_end]) 
                 
                 if script_code.strip():
                     try:
@@ -1359,10 +1387,10 @@ class DocxGenerator:
                         
                     except Exception as e:
                         print(f"  [!] Script error: {e}")
-                        import traceback
                         traceback.print_exc()
-                i = j + 1
+                i = script_end + 1
                 continue
+            
             # 2. Обработка многострочных <para>...</para>
             elif line.startswith('<para'):
                 flush_markdown()
@@ -1385,16 +1413,18 @@ class DocxGenerator:
             elif line.startswith('<table'):
                 flush_markdown()
                 table_end = i
-                while i < len(lines) and not lines[i].strip().startswith('</table>'):
-                    i += 1
+                while table_end < len(lines) and not lines[table_end].strip().startswith('</table>'):
+                    table_end += 1
                 table_xml = '\n'.join(lines[i:table_end + 1])
                 self.tag_renderer.render_table(table_xml)
-                i += 1
+                i = table_end + 1
                 continue
-            elif self.tag_renderer.process_line(line):
+            elif line.startswith(('<style', '<spacer', '<image', '<toc')):
                 flush_markdown()
+                self.tag_renderer.process_line(line)
                 i += 1
                 continue
+            
             md_buffer.append(lines[i])
             i += 1
         
