@@ -64,7 +64,7 @@ RE_IMAGE_WIDTH      = re.compile(r'\bwidth=(\d+(?:[.,]\d+)?)')
 RE_TABLE_PREFIX     = re.compile(r'^(Таблица: |Table: )')
 RE_MD_BULLET        = re.compile(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', re.MULTILINE)
 RE_MD_LIST_SPACING  = re.compile(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))')
-LEGACY_YAML      = re.compile(r'^---\s*\n')
+RE_LEGACY_YAML      = re.compile(r'^---\s*\n')
 RE_LEGACY_DSL       = re.compile(r'<(para|style|table|spacer|image|toc|for|if)\b')
 
 
@@ -722,7 +722,7 @@ class TagRenderer:
             # TODO: Многострочная таблица обрабатывается отдельно
             return False
         return False
-
+"""
 # ============================================================
 # TITLE PAGE GENERATOR (DSL рендерер)
 # ============================================================
@@ -771,7 +771,7 @@ class TitlePageGenerator:
             i += 1
 
     def _setup_first_page_footer(self):
-        """Делает особый колонтитул на первой странице (без номера)."""
+        # Делает особый колонтитул на первой странице (без номера)
         section = self.doc.sections[0]
         section.different_first_page_header_footer = True
         first_footer = section.first_page_footer
@@ -840,7 +840,7 @@ class TitlePageGenerator:
                 continue
             
             i += 1
-
+"""
 
 # ============================================================
 # MARKDOWN GENERATOR
@@ -860,6 +860,41 @@ class DocxGenerator:
         self.table_caption_pending = None
         self.table_counter = 0
         self.formula_counter = 1   # ADDED: counter for formula numbers
+    
+        def _preprocess_dsl(self, text, variables):
+        """Раскрывает блоки <for> и <if> на основе словаря variables."""
+        for _ in range(50):
+            if not RE_FOR_BLOCK.search(text):
+                break
+            def replace_for(m):
+                list_name, var_name, body = m.group(1), m.group(2), m.group(3)
+                items = variables.get(list_name, [])
+                if not isinstance(items, list):
+                    items = [items]
+                result = []
+                for item in items:
+                    block = body
+                    if isinstance(item, dict):
+                        for key, value in item.items():
+                            block = block.replace(
+                                f'{{${var_name}.{key}$}}', str(value))
+                    else:
+                        block = block.replace(f'{{${var_name}$}}', str(item))
+                    result.append(block)
+                return '\n'.join(result)
+            text = RE_FOR_BLOCK.sub(replace_for, text)
+
+        for _ in range(50):
+            if not RE_IF_BLOCK.search(text):
+                break
+            def replace_if(m):
+                var_name, body = m.group(1), m.group(2)
+                value = variables.get(var_name)
+                if value is not None and value != '' and value != False:
+                    return body
+                return ''
+            text = RE_IF_BLOCK.sub(replace_if, text)
+        return text
     
     def _substitute_variables(self, text, variables):
         """
@@ -1263,7 +1298,7 @@ class DocxGenerator:
             # Пустая строка после таблицы
             self.doc.add_paragraph()
 
-    def _render_markdown_chunk(self, md_text):
+    def render(self, md_text):
         # Нормализует кусок Markdown, ставит подписи перед таблицами и рендерит блоки."""
         md_text, py_blocks = py_extract(md_text)
         if py_blocks:
@@ -1299,15 +1334,10 @@ class DocxGenerator:
         for token in reordered:
             self.render_block(token)
             
-    def render(self, md_text):
-        md_text, py_blocks = py_extract(md_text)
-        if py_blocks:
-            sandbox = make_sandbox(self.doc, self)
-            run_blocks(py_blocks, sandbox)
-        self._render_markdown_chunk(md_text)
-    
+
     def render_mixed(self, text, variables=None):
         if variables:
+            text = self._preprocess_dsl(text, variables)
             text = self._substitute_variables(text, variables)
             # передаём переменные в tag_renderer
             self.tag_renderer.set_variables(variables)
@@ -1327,7 +1357,7 @@ class DocxGenerator:
         
         def flush_markdown():
             if md_buffer:
-                self._render_markdown_chunk('\n'.join(md_buffer))
+                self.render('\n'.join(md_buffer))
                 md_buffer.clear()   
         
         while i < len(lines):
@@ -1424,22 +1454,26 @@ class UnifiedGenerator:
             self.text = f.read()
         self.doc = None  # создадим позже
 
-    def _detect_legacy_mode(self):
-        """
-        Определяет, является ли файл чистым markdown (старый режим).
-        Старый режим = нет YAML в начале, нет маркера <!-- md -->, нет DSL-тегов.
-        """
-        has_yaml = RE_LEGACY_YAML.match(self.text) is not None
-        has_md_marker = '<!-- md -->' in self.text
-        has_dsl_tags = RE_LEGACY_DSL.search(self.text) is not None
-        return not has_yaml and not has_md_marker and not has_dsl_tags
-
+    def _setup_first_page_footer(self):
+        # Убирает номер страницы из колонтитула первой (титульной) страницы
+        section = self.doc.sections[0]
+        section.different_first_page_header_footer = True
+        first_footer = section.first_page_footer
+        first_footer.is_linked_to_previous = False
+        for p in first_footer.paragraphs:
+            for run in p.runs:
+                run.text = ""
+    
     def process(self):
         out = os.path.splitext(self.input_file)[0] + ".docx"
         sections = parse_file_sections(self.text)
         
         TEMPLATE_STREAM.seek(0)
         self.doc = Document(TEMPLATE_STREAM)
+
+        if sections and sections[0][1].get('first_page_no_number'):
+            self._setup_first_page_footer()
+
         md_gen = DocxGenerator(self.doc, self.input_file)
         
         for i, (sec_type, yaml_vars, content) in enumerate(sections):
