@@ -376,6 +376,15 @@ def parse_file_sections(text):
         return [('mixed', {}, text)]
     
     sections = []
+
+    if matches:
+        pre_content = text[:matches[0].start()].strip()
+        if pre_content:
+            sections.append(('mixed', {}, pre_content))
+    
+    if not matches and not sections:
+        return [('mixed', {}, text)]
+    
     for i, m in enumerate(matches):
         yaml_text = m.group(1)
         try:
@@ -449,7 +458,7 @@ class TagRenderer:
         return Cm(1)
     
     def render_paragraph(self, content, attrs):
-        """Рендерит параграф из тега <para>."""
+        """Рендерит параграф из тега <para> с поддержкой <b>, <i>, <u>.."""
         content = self._replace_variables(content)
         style_id = attrs.get('style', '')
         style = self.resolve_style(style_id)
@@ -468,18 +477,33 @@ class TagRenderer:
         spacing = int(style.get('spacing', '0'))
         p.paragraph_format.space_before = Pt(spacing)
         p.paragraph_format.space_after = Pt(spacing)
-        
-        run = p.add_run(content)
-        if 'font' in style:
-            run.font.name = style['font']
-        if 'size' in style:
-            run.font.size = Pt(int(style['size']))
-        if style.get('bold') == 'true':
-            run.bold = True
-        if style.get('italic') == 'true':
-            run.italic = True
-        if style.get('underline') == 'true':
-            run.underline = True
+
+        # Парсинг inline-тегов <b>, <i>, <u>
+        parts = re.split(r'(<b>.*?</b>|<i>.*?</i>|<u>.*?</u>)', content, flags=re.DOTALL)
+        for part in parts:
+            is_bold = part.startswith('<b>') and part.endswith('</b>')
+            is_italic = part.startswith('<i>') and part.endswith('</i>')
+            is_underline = part.startswith('<u>') and part.endswith('</u>')
+            
+            if is_bold or is_italic or is_underline:
+                text = part[3:-4]  # убираем теги
+            else:
+                text = part
+            
+            if not text:
+                continue
+            
+            run = p.add_run(text)
+            if 'font' in style:
+                run.font.name = style['font']
+            if 'size' in style:
+                run.font.size = Pt(int(style['size']))
+            if style.get('bold') == 'true' or is_bold:
+                run.bold = True
+            if style.get('italic') == 'true' or is_italic:
+                run.italic = True
+            if style.get('underline') == 'true' or is_underline:
+                run.underline = True
     
     def add_spacer(self, height_str):
         """Добавляет отступ."""
@@ -1277,6 +1301,8 @@ class DocxGenerator:
     def render_mixed(self, text, variables=None):
         if variables:
             text = self._substitute_variables(text, variables)
+            # передаём переменные в tag_renderer
+            self.tag_renderer.set_variables(variables)
         
         # парсим стили из текста
         for m in re.finditer(r'<style\s+id="([^"]+)"\s+([^/]+)/>', text):
@@ -1295,12 +1321,6 @@ class DocxGenerator:
             if md_buffer:
                 md_text = '\n'.join(md_buffer)
 
-                # обработка Python-блоков
-                md_text, py_blocks = py_extract(md_text)
-                if py_blocks:
-                    sandbox = make_sandbox(self.doc, self)
-                    run_blocks(py_blocks, sandbox)
-                        
                 # Преобразования как в методе render()
                 md_text = md_text.replace("—»", "→").replace("-->", "→").replace("->", "→")
                 md_text = re.sub(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', r'\1- \2', md_text, flags=re.MULTILINE)
@@ -1336,6 +1356,35 @@ class DocxGenerator:
                 md_buffer.clear()   
         while i < len(lines):
             line = lines[i].strip()
+
+            # обработка <script="p">...</script>
+            if line.startswith('<script'):
+                flush_markdown()
+
+                script_end = i
+                while i < len(lines) and not lines[i].strip().startswith('</script>'):
+                    i += 1
+                script_code = '\n'.join(lines[i+1:script_end]) if i > script_end else ''
+                # Собираем код между тегами
+                script_lines = []
+                j = script_end + 1
+                while j < len(lines) and not lines[j].strip().startswith('</script>'):
+                    script_lines.append(lines[j])
+                    j += 1
+                script_code = '\n'.join(script_lines)
+                
+                if script_code.strip():
+                    try:
+                        sandbox = {'doc': self.doc, 'gen': self}
+                        exec(script_code, sandbox)
+                        
+                    except Exception as e:
+                        print(f"  [!] Script error: {e}")
+                        import traceback
+                        traceback.print_exc()
+                i = j + 1
+                continue
+
             if line.startswith('<table'):
                 flush_markdown()
                 table_end = i
