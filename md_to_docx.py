@@ -1383,8 +1383,26 @@ class DocxGenerator:
                         traceback.print_exc()
                 i = j + 1
                 continue
-
-            if line.startswith('<table'):
+            # 2. Обработка многострочных <para>...</para>
+            elif line.startswith('<para'):
+                flush_markdown()
+                para_end = i
+                # Ищем закрывающий тег
+                while para_end < len(lines) and '</para>' not in lines[para_end]:
+                    para_end += 1
+                
+                # Собираем всё в одну строку
+                para_xml = '\n'.join(lines[i:para_end+1])
+                
+                m = re.match(r'<para(?:\s+([^>]*))?\s*>(.*?)</para>', para_xml, re.DOTALL)
+                if m:
+                    attrs_str = m.group(1) or ''
+                    content = m.group(2)
+                    attrs = dict(re.findall(r'([\w-]+)="([^"]+)"', attrs_str))
+                    self.tag_renderer.render_paragraph(content, attrs)
+                i = para_end + 1
+                continue    
+            elif line.startswith('<table'):
                 flush_markdown()
                 table_end = i
                 while i < len(lines) and not lines[i].strip().startswith('</table>'):
@@ -1393,7 +1411,7 @@ class DocxGenerator:
                 self.tag_renderer.render_table(table_xml)
                 i += 1
                 continue
-            if self.tag_renderer.process_line(line):
+            elif self.tag_renderer.process_line(line):
                 flush_markdown()
                 i += 1
                 continue
