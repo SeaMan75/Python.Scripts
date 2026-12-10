@@ -425,7 +425,7 @@ def parse_file_sections(text):
     return sections
 
 class TagRenderer:
-    """Обработчик DSL-тегов. Используется и в TitlePageGenerator, и в DocxGenerator."""
+    # Обработчик DSL-тегов. Используется и в TitlePageGenerator, и в DocxGenerator
     
     def __init__(self, doc, base_dir):
         self.doc = doc
@@ -853,48 +853,46 @@ class DocxGenerator:
         self.tag_renderer = TagRenderer(doc, self.base_dir)
 
         # Загружаем документ из нашего шаблона в памяти
-        ## TEMPLATE_STREAM.seek(0)                        //delete??
-        ## self.doc = Document(TEMPLATE_STREAM)           //delete??
-
+        
         self.bookmark_id = 1
         self.table_caption_pending = None
         self.table_counter = 0
         self.formula_counter = 1   # ADDED: counter for formula numbers
     
-        def _preprocess_dsl(self, text, variables):
-            # Раскрывает блоки <for> и <if> на основе словаря variables
-            for _ in range(50):
-                if not RE_FOR_BLOCK.search(text):
-                    break
-                def replace_for(m):
-                    list_name, var_name, body = m.group(1), m.group(2), m.group(3)
-                    items = variables.get(list_name, [])
-                    if not isinstance(items, list):
-                        items = [items]
-                    result = []
-                    for item in items:
-                        block = body
-                        if isinstance(item, dict):
-                            for key, value in item.items():
-                                block = block.replace(
-                                    f'{{${var_name}.{key}$}}', str(value))
-                        else:
-                            block = block.replace(f'{{${var_name}$}}', str(item))
-                        result.append(block)
-                    return '\n'.join(result)
-                text = RE_FOR_BLOCK.sub(replace_for, text)
+    def _preprocess_dsl(self, text, variables):
+        # Раскрывает блоки <for> и <if> на основе словаря variables
+        for _ in range(50):
+            if not RE_FOR_BLOCK.search(text):
+                break
+            def replace_for(m):
+                list_name, var_name, body = m.group(1), m.group(2), m.group(3)
+                items = variables.get(list_name, [])
+                if not isinstance(items, list):
+                    items = [items]
+                result = []
+                for item in items:
+                    block = body
+                    if isinstance(item, dict):
+                        for key, value in item.items():
+                            block = block.replace(
+                                f'{{${var_name}.{key}$}}', str(value))
+                    else:
+                        block = block.replace(f'{{${var_name}$}}', str(item))
+                    result.append(block)
+                return '\n'.join(result)
+            text = RE_FOR_BLOCK.sub(replace_for, text)
 
-            for _ in range(50):
-                if not RE_IF_BLOCK.search(text):
-                    break
-                def replace_if(m):
-                    var_name, body = m.group(1), m.group(2)
-                    value = variables.get(var_name)
-                    if value is not None and value != '' and value != False:
-                        return body
-                    return ''
-                text = RE_IF_BLOCK.sub(replace_if, text)
-            return text
+        for _ in range(50):
+            if not RE_IF_BLOCK.search(text):
+                break
+            def replace_if(m):
+                var_name, body = m.group(1), m.group(2)
+                value = variables.get(var_name)
+                if value is not None and value != '' and value != False:
+                    return body
+                return ''
+            text = RE_IF_BLOCK.sub(replace_if, text)
+        return text
     
     def _substitute_variables(self, text, variables):
         """
