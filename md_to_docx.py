@@ -33,6 +33,7 @@ except ImportError:
 # ============================================================
 # Секции и переменные
 RE_YAML_BLOCK       = re.compile(r'^---\s*\n(.*?)^---\s*$', re.DOTALL | re.MULTILINE)
+RE_VAR_BLOCK        = re.compile(r'<var\s+name="([^"]+)">(.*?)</var>', re.DOTALL)
 RE_VAR_SUB          = re.compile(r'\{\$([A-Za-z_][A-Za-z0-9_]*)\$\}')
 RE_FOR_BLOCK        = re.compile(r'<for\s+list="([^"]+)"\s+var="([^"]+)">(.*?)</for>', re.DOTALL)
 RE_IF_BLOCK         = re.compile(r'<if\s+var="([^"]+)">(.*?)</if>', re.DOTALL)
@@ -53,6 +54,7 @@ RE_TABLE_ROW        = re.compile(r'<row>(.*?)</row>', re.DOTALL)
 RE_TABLE_CELL       = re.compile(r'<cell\s+([^>]*?)>(.*?)</cell>', re.DOTALL)
 RE_CELL_BR          = re.compile(r'<br\s*/?>')
 RE_CELL_SMALL       = re.compile(r'^\s*<small>(.*?)</small>\s*$', re.DOTALL)
+RE_HTML_COMMENT     = re.compile(r'<!--.*?-->', re.DOTALL)
 
 # Markdown, формулы, ссылки и подписи
 RE_TABLE_WIDTHS     = re.compile(r'\bwidths="([^"]+)"')
@@ -395,6 +397,8 @@ def parse_file_sections(text):
         yaml_text = m.group(1)
         try:
             yaml_vars = yaml.safe_load(yaml_text) or {}
+            if not isinstance(yaml_vars, dict):
+                yaml_vars = {}
         except yaml.YAMLError:
             yaml_vars = {}
         
@@ -489,6 +493,7 @@ class TagRenderer:
         spacing = int(style.get('spacing', '0'))
         p.paragraph_format.space_before = Pt(spacing)
         p.paragraph_format.space_after = Pt(spacing)
+        p.paragraph_format.first_line_indent = self.parse_length(style['indent']) if 'indent' in style else Cm(0)
 
         # Парсинг inline-тегов <b>, <i>, <u>
         parts = RE_INLINE_HTML.split(content)
@@ -613,7 +618,7 @@ class TagRenderer:
 
                 self._render_cell_content(cell, cell_content, cell_attrs)
                 self._apply_cell_borders(cell, cell_attrs)
-                col_idx += 1
+                col_idx += colspan
 
             if col_widths:
                 for c_idx in range(min(cols, len(col_widths))):
@@ -654,6 +659,7 @@ class TagRenderer:
             p.paragraph_format.space_before = Pt(0)
             p.paragraph_format.space_after = Pt(0)
             p.paragraph_format.line_spacing = Pt(0)
+            p.paragraph_format.first_line_indent = (self.parse_length(attrs['indent']) if 'indent' in attrs else Cm(0))
             
             run = p.add_run(text)
             run.font.name = attrs.get('font', 'Times New Roman')
@@ -1236,11 +1242,20 @@ class DocxGenerator:
             
 
     def render_mixed(self, text, variables=None):
-        if variables:
-            text = self._preprocess_dsl(text, variables)
-            text = self._substitute_variables(text, variables)
-            # передаём переменные в tag_renderer
-            self.tag_renderer.set_variables(variables)
+        # 1. Берём переменные из YAML (если есть) и дополняем тегами <var name="...">...</var>
+        # 1. Берём переменные из YAML (если это словарь) и дополняем тегами <var name="...">...</var>
+        merged_vars = dict(variables) if isinstance(variables, dict) else {}
+
+        def collect_var(m):
+            merged_vars[m.group(1)] = m.group(2).strip('\r\n')
+            return ''
+        text = RE_VAR_BLOCK.sub(collect_var, text)
+
+        # 2. Если есть хоть какие-то переменные (из YAML или <var>) — раскрываем DSL и подставляем
+        if merged_vars:
+            text = self._preprocess_dsl(text, merged_vars)
+            text = self._substitute_variables(text, merged_vars)
+            self.tag_renderer.set_variables(merged_vars)
         
         # парсим стили из текста
         for m in RE_STYLE_TAG.finditer(text):
@@ -1351,8 +1366,10 @@ class UnifiedGenerator:
         self.input_file = input_file
         self.base_dir = os.path.dirname(os.path.abspath(input_file))
         with open(input_file, 'r', encoding='utf-8') as f:
-            self.text = f.read()
-        self.doc = None  # создадим позже
+            raw_text = f.read()
+        self.text = RE_HTML_COMMENT.sub('', raw_text)
+        self.doc = None
+
 
     def _setup_first_page_footer(self):
         # Убирает номер страницы из колонтитула первой (титульной) страницы
