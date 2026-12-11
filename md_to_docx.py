@@ -36,6 +36,7 @@ RE_YAML_BLOCK       = re.compile(r'^---\s*\n(.*?)^---\s*$', re.DOTALL | re.MULTI
 RE_VAR_SUB          = re.compile(r'\{\$([A-Za-z_][A-Za-z0-9_]*)\$\}')
 RE_FOR_BLOCK        = re.compile(r'<for\s+list="([^"]+)"\s+var="([^"]+)">(.*?)</for>', re.DOTALL)
 RE_IF_BLOCK         = re.compile(r'<if\s+var="([^"]+)">(.*?)</if>', re.DOTALL)
+RE_CURLY_BLOCK      = re.compile(r'\{[^}]*\}')
 
 # DSL-теги и атрибуты
 RE_ATTRS            = re.compile(r'([\w-]+)="([^"]+)"')
@@ -45,7 +46,7 @@ RE_SPACER_TAG       = re.compile(r'<spacer\s+height="([^"]+)"/>')
 RE_PARA_TAG         = re.compile(r'<para(?:\s+([^>]*))?\s*>(.*?)</para>', re.DOTALL)
 RE_IMAGE_TAG        = re.compile(r'<image\s+(.*?)/?>')
 RE_TOC_TAG          = re.compile(r'<toc\s+levels="([^"]+)"/>')
-RE_LENGTH           = re.compile(r'(\d+(?:[.,]\d+)?)(cm|pt|in)')
+RE_LENGTH           = re.compile(r'(\d+(?:[.,]\d+)?)(cm|pt|in|%)')
 RE_INLINE_HTML      = re.compile(r'(<b>.*?</b>|<i>.*?</i>|<u>.*?</u>)', re.DOTALL)
 RE_TABLE_OPEN       = re.compile(r'<table\s+([^>]+)>')
 RE_TABLE_ROW        = re.compile(r'<row>(.*?)</row>', re.DOTALL)
@@ -54,13 +55,14 @@ RE_CELL_BR          = re.compile(r'<br\s*/?>')
 RE_CELL_SMALL       = re.compile(r'^\s*<small>(.*?)</small>\s*$', re.DOTALL)
 
 # Markdown, формулы, ссылки и подписи
+RE_TABLE_WIDTHS     = re.compile(r'\bwidths="([^"]+)"')
 RE_UNDERLINE        = re.compile(r'(\+\+[^+]+\+\+)')
 RE_INLINE_MATH      = re.compile(r'(?<!\$)\$([^\$]+)\$(?!\$)')
 RE_BLOCK_MATH       = re.compile(r'^\$\$(.+?)\$\$\s*(?:\{#([\w-]+)\})?\s*$')
 RE_CROSS_REF_SPLIT  = re.compile(r'(@(?:fig|tbl|eq)-[\w-]+)')
 RE_CROSS_REF_FULL   = re.compile(r'@(?:fig|tbl|eq)-[\w-]+')
 RE_CAPTION_ID       = re.compile(r'\{#([\w-]+)[^}]*\}')
-RE_IMAGE_WIDTH      = re.compile(r'\bwidth=(\d+(?:[.,]\d+)?)')
+RE_IMAGE_WIDTH      = re.compile(r'\bwidth=(\d+(?:[.,]\d+)?)(cm|%)?')
 RE_TABLE_PREFIX     = re.compile(r'^(Таблица: |Table: )')
 RE_MD_BULLET        = re.compile(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', re.MULTILINE)
 RE_MD_LIST_SPACING  = re.compile(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))')
@@ -102,17 +104,6 @@ def latex_to_omml(latex_str):
     except Exception as e:
         print(f"  [!] Formula conversion error '{latex_str}': {e}")
         return None
-
-# ============================================================
-# PYTHON BLOCKS (опционально)
-# ============================================================
-try:
-    from py_block import extract as py_extract, make_sandbox, run_blocks
-except ImportError:
-    # Заглушки, если py_block нет
-    def py_extract(text): return text, []
-    def make_sandbox(doc, gen): return {}
-    def run_blocks(blocks, sandbox): pass
 
 # ============================================================
 # КОНСТАНТЫ
@@ -463,9 +454,14 @@ class TagRenderer:
             return {**parent, **style}
         return style
     
+    def get_content_width(self):
+        # Возвращает полезную ширину страницы (между полями) в EMU
+            sec = self.doc.sections[-1]
+            return sec.page_width - sec.left_margin - sec.right_margin
+
     def parse_length(self, length_str):
-        # Парсит длину (3cm, 12pt, 1in)
-        m = RE_LENGTH.match(length_str)
+        # Парсит длину: 3cm, 12pt, 1in или 50% (от ширины текста на странице)
+        m = RE_LENGTH.match(str(length_str).strip())
         if not m:
             return Cm(1)
         value = float(m.group(1).replace(',', '.'))
@@ -473,6 +469,7 @@ class TagRenderer:
         if unit == 'cm': return Cm(value)
         if unit == 'pt': return Pt(value)
         if unit == 'in': return Cm(value * 2.54)
+        if unit == '%':  return int(self.get_content_width() * (value / 100.0))
         return Cm(1)
     
     def render_paragraph(self, content, attrs):
@@ -562,6 +559,28 @@ class TagRenderer:
     
     def render_table(self, table_xml):
         # Рендерит таблицу
+                widths_str = None
+        if self.table_caption_pending:
+            text, label, widths_str = self.table_caption_pending
+            self.render_table_caption(text, label)
+            self.table_caption_pending = None
+        else:
+            self.table_counter += 1
+            self.render_table_caption("", f"tbl-def-{self.table_counter}")
+
+        cols = max(len(r) for r in rows)
+        for r in rows:
+            r += [None] * (cols - len(r))
+
+        table = self.doc.add_table(rows=len(rows), cols=cols)
+        if STYLE_TABLE in self.doc.styles:
+            table.style = self.doc.styles[STYLE_TABLE]
+
+        col_widths = []
+        if widths_str:
+            table.autofit = False
+            col_widths = [self.tag_renderer.parse_length(w.strip()) for w in widths_str.split(',')]
+
         table_xml = self._replace_variables(table_xml)
         table_match = RE_TABLE_OPEN.match(table_xml.split('\n')[0])
         table_attrs = {}
@@ -570,6 +589,14 @@ class TagRenderer:
         cols = int(table_attrs.get('cols', '2'))
         table = self.doc.add_table(rows=0, cols=cols)
         table.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        
+        # Разбор ширин колонок: widths="30%, 40%, 30%" или "5cm, 6cm, 6cm"
+        col_widths = []
+        if 'widths' in table_attrs:
+            table.autofit = False
+            raw_widths = [w.strip() for w in table_attrs['widths'].split(',')]
+            col_widths = [self.parse_length(w) for w in raw_widths]
+
         
         rows_data = []
         for m in RE_TABLE_ROW.finditer(table_xml):
@@ -608,10 +635,14 @@ class TagRenderer:
                 
                 for p in list(cell.paragraphs):
                     p._element.getparent().remove(p._element)
-                
+
                 self._render_cell_content(cell, cell_content, cell_attrs)
                 self._apply_cell_borders(cell, cell_attrs)
                 col_idx += 1
+
+            if col_widths:
+                for c_idx in range(min(cols, len(col_widths))):
+                    table.cell(row_idx, c_idx).width = col_widths[c_idx]    
         
         tbl = table._tbl
         tblPr = tbl.tblPr if tbl.tblPr is not None else OxmlElement('w:tblPr')
@@ -625,6 +656,12 @@ class TagRenderer:
             '  <w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
             '</w:tblBorders>')
         tblPr.append(borders)
+
+        if col_widths:
+            for row in table.rows:
+                for c_idx in range(min(cols, len(col_widths))):
+                    row.cells[c_idx].width = col_widths[c_idx]
+
     
     def _render_cell_content(self, cell, content, attrs):
         # Рендерит содержимое ячейки
@@ -659,6 +696,8 @@ class TagRenderer:
                     run.bold = True
                 if attrs.get('underline') == 'true':
                     run.underline = True
+                if attrs.get('sup') == 'true':
+                    run.font.superscript = True    
                 if attrs.get('dotted') == 'true':
                     rPr = run._r.get_or_add_rPr()
                     u = OxmlElement('w:u')
@@ -994,7 +1033,12 @@ class DocxGenerator:
         m = RE_CAPTION_ID.search(caption)
         mw = RE_IMAGE_WIDTH.search(caption)
 
-        width_cm = float(mw.group(1).replace(",", ".")) if mw else IMAGE_WIDTH_CM
+        if mw:
+            val_str = mw.group(1) + (mw.group(2) or "cm")
+            img_width = self.tag_renderer.parse_length(val_str)
+        else:
+            img_width = Cm(IMAGE_WIDTH_CM)
+
         p = self.doc.add_paragraph()
         self.apply_style(p, STYLE_IMAGE)
         p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -1002,7 +1046,7 @@ class DocxGenerator:
         p.paragraph_format.space_before = Pt(14)
         p.paragraph_format.space_after = Pt(0)
         try:
-            p.add_run().add_picture(src, width=Cm(width_cm))
+            p.add_run().add_picture(src, width=img_width)
         except Exception as e:
             print(f"!!! Image not inserted ({src}): {e}")
 
@@ -1050,9 +1094,9 @@ class DocxGenerator:
                       text, center=False, space_before=14,
                       space_after=0)
 
-    # ADDED: render block formula $$...$$ with number on the right
+    # render block formula $$...$$ with number on the right
     def render_formula_block(self, latex_str, label_id):
-        """Insert LaTeX formula as native Word OMML with (N) number on the right."""
+        # Insert LaTeX formula as native Word OMML with (N) number on the right
         table = self.doc.add_table(rows=1, cols=3)
         table.alignment = WD_ALIGN_PARAGRAPH.CENTER
         table.autofit = False
@@ -1268,8 +1312,10 @@ class DocxGenerator:
             if content.startswith(("Таблица: ", "Table: ")):
                 text = RE_TABLE_PREFIX.sub("", content)
                 m = RE_CAPTION_ID.search(text)
+                mw = RE_TABLE_WIDTHS.search(text)
                 label = m.group(1) if m else f"tbl-{self.bookmark_id}"
-                text = text.replace(m.group(0), "").strip() if m else text
+                widths_str = mw.group(1) if mw else None
+                text = RE_CURLY_BLOCK.sub('', text).strip()
 
                 self.table_caption_pending = (text, label)
                 return
@@ -1298,10 +1344,6 @@ class DocxGenerator:
 
     def render(self, md_text):
         # Нормализует кусок Markdown, ставит подписи перед таблицами и рендерит блоки."""
-        md_text, py_blocks = py_extract(md_text)
-        if py_blocks:
-            sandbox = make_sandbox(self.doc, self)
-            run_blocks(py_blocks, sandbox)
         md_text = md_text.replace("—»", "→").replace("-->", "→").replace("->", "→")
         md_text = RE_MD_BULLET.sub(r'\1- \2', md_text)
         md_text = RE_MD_LIST_SPACING.sub(r'\1\n\n\2', md_text)
@@ -1373,7 +1415,7 @@ class DocxGenerator:
                 
                 if script_code.strip():
                     try:
-                        sandbox = {'doc': self.doc, 'gen': self}
+                        sandbox = {'doc': self.doc, 'gen': self, 'help': show_help}
                         exec(script_code, sandbox)
                     except Exception as e:
                         print(f"  [!] Script error: {e}")
@@ -1519,9 +1561,80 @@ def close_word_file(filepath):
         print(f"  [!] Failed to close file via Word: {e}")
         return False
 
+HELP_TEXT = """
+====================================================================
+  MD_TO_DOCX — Генератор документов Word (.docx) по ГОСТ из Markdown
+====================================================================
+
+ИСПОЛЬЗОВАНИЕ:
+  py md_to_docx.py <файл.md>      Скомпилировать .md в .docx и открыть в Word
+  py md_to_docx.py --help (-h)    Показать эту справку
+
+1. СТРУКТУРА ФАЙЛА И ПЕРЕМЕННЫЕ (YAML)
+  Блоки '---' делят документ на секции с разрывом страницы:
+  ---
+  author: Иванов И.И.
+  first_page_no_number: true   # скрыть номер на первой странице
+  ---
+  Вставка переменной в текст или тег: {$author$}
+
+2. ЛОГИКА И ЦИКЛЫ В ШАБЛОНАХ (DSL)
+  Цикл по списку из YAML:
+    <for list="items" var="x">
+      <para>{$x.name$} — {$x.value$}</para>
+    </for>
+  Условие (если переменная задана и не пустая):
+    <if var="consultant">
+      <para>Консультант: {$consultant$}</para>
+    </if>
+
+3. ТЕГИ ВЁРСТКИ (ДЛЯ ТИТУЛЬНИКОВ И РАМОК)
+  <style id="h" font="Times New Roman" size="14" align="center" bold="true"/>
+  <para style="h" spacing="6">Текст с <b>жирным</b>, <i>курсивом</i>, <u>подчёркиванием</u></para>
+  <spacer height="3cm"/>
+  <image src="images/logo.png" width="5cm"/>
+  <toc levels="1-3"/>
+  <table cols="2">
+    <row>
+      <cell align="left">Слева</cell>
+      <cell align="right" border="bottom dotted" rowspan="1" colspan="1">Подпись<br/><small>(подстрочник)</small></cell>
+    </row>
+  </table>
+
+4. MARKDOWN, ФОРМУЛЫ, ССЫЛКИ И ОБЪЕКТЫ
+  * Формулы LaTeX:
+      Внутри строки: $E = mc^2$
+      Блочная с номером справа: $$a^2 + b^2 = c^2$$ {#eq-pythagoras}
+  * Рисунки с автонумерацией:
+      ![Подпись рисунка {#fig-arch width=14}](images/arch.png)
+  * Таблицы с подписью (ставится до или после таблицы):
+      Таблица: Название таблицы {#tbl-data}
+  * Перекрёстные ссылки в тексте (обновляются по F9 в Word):
+      см. рис. @fig-arch, табл. @tbl-data, формулу @eq-pythagoras
+  * Спецзаголовки:
+      '# Введение', '# Заключение', '# Список использованных источников'
+      автоматически оформляются по центру заглавными с новой страницы.
+  * Форматирование:
+      ++подчёркнутый текст++, замена '->', '-->', '—»' на стрелку '→'.
+
+5. ВСТРОЕННЫЕ PYTHON-СКРИПТЫ
+  <script>
+    # Доступны объекты: doc (python-docx Document) и gen (DocxGenerator)
+    gen.replace_placeholder("{$DATE$}", "11.12.2026", bold=True)
+  </script>
+====================================================================
+"""
+
+def show_help(as_text=False):
+    """Выводит справку по возможностям и синтаксису md_to_docx."""
+    if as_text:
+        return HELP_TEXT
+    print(HELP_TEXT)
+    
+
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: py -3.13 unified_generator.py input_file")
-        sys.exit(1)
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "/?"):
+        show_help()
+        sys.exit(0 if len(sys.argv) >= 2 else 1)
     input_file = sys.argv[1]
     UnifiedGenerator(input_file).process()
