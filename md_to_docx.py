@@ -559,28 +559,7 @@ class TagRenderer:
     
     def render_table(self, table_xml):
         # Рендерит таблицу
-                widths_str = None
-        if self.table_caption_pending:
-            text, label, widths_str = self.table_caption_pending
-            self.render_table_caption(text, label)
-            self.table_caption_pending = None
-        else:
-            self.table_counter += 1
-            self.render_table_caption("", f"tbl-def-{self.table_counter}")
-
-        cols = max(len(r) for r in rows)
-        for r in rows:
-            r += [None] * (cols - len(r))
-
-        table = self.doc.add_table(rows=len(rows), cols=cols)
-        if STYLE_TABLE in self.doc.styles:
-            table.style = self.doc.styles[STYLE_TABLE]
-
-        col_widths = []
-        if widths_str:
-            table.autofit = False
-            col_widths = [self.tag_renderer.parse_length(w.strip()) for w in widths_str.split(',')]
-
+               
         table_xml = self._replace_variables(table_xml)
         table_match = RE_TABLE_OPEN.match(table_xml.split('\n')[0])
         table_attrs = {}
@@ -596,7 +575,6 @@ class TagRenderer:
             table.autofit = False
             raw_widths = [w.strip() for w in table_attrs['widths'].split(',')]
             col_widths = [self.parse_length(w) for w in raw_widths]
-
         
         rows_data = []
         for m in RE_TABLE_ROW.finditer(table_xml):
@@ -656,12 +634,6 @@ class TagRenderer:
             '  <w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>'
             '</w:tblBorders>')
         tblPr.append(borders)
-
-        if col_widths:
-            for row in table.rows:
-                for c_idx in range(min(cols, len(col_widths))):
-                    row.cells[c_idx].width = col_widths[c_idx]
-
     
     def _render_cell_content(self, cell, content, attrs):
         # Рендерит содержимое ячейки
@@ -761,125 +733,6 @@ class TagRenderer:
             # TODO: Многострочная таблица обрабатывается отдельно
             return False
         return False
-"""
-# ============================================================
-# TITLE PAGE GENERATOR (DSL рендерер)
-# ============================================================
-class TitlePageGenerator:
-    def __init__(self, doc, base_dir):
-        self.doc = doc
-        self.base_dir = base_dir
-        self.styles = {}
-        self.tag_renderer = TagRenderer(doc, base_dir)
-        self.variables = {}
-
-    def render_section(self, yaml_vars, dsl_text):
-        self.variables = {**self.variables, **yaml_vars}
-        
-        if yaml_vars.get('first_page_no_number'):
-            self._setup_first_page_footer()
-        
-        # Парсим стили
-        for m in RE_STYLE_TAG.finditer(dsl_text):
-            self.tag_renderer.styles[m.group(1)] = dict(
-                RE_ATTRS.findall(m.group(2)))
-        dsl_text = RE_STYLE_STRIP.sub('', dsl_text)
-        
-        # Preprocess
-        dsl_text = self._preprocess(dsl_text)
-        
-        # Рендер через tag_renderer
-        lines = dsl_text.split('\n')
-        i = 0
-        while i < len(lines):
-            line = lines[i].strip()
-            if not line or line.startswith('#'):
-                i += 1
-                continue
-            if line.startswith('<table'):
-                table_end = i
-                while table_end < len(lines) and not lines[table_end].strip().startswith('</table>'):
-                    table_end += 1
-                table_xml = '\n'.join(lines[i:table_end + 1])
-                self.tag_renderer.render_table(table_xml)
-                i = table_end + 1
-                continue
-            if self.tag_renderer.process_line(line):
-                i += 1
-                continue
-            i += 1
-
-    def _setup_first_page_footer(self):
-        # Делает особый колонтитул на первой странице (без номера)
-        section = self.doc.sections[0]
-        section.different_first_page_header_footer = True
-        first_footer = section.first_page_footer
-        first_footer.is_linked_to_previous = False
-        # Очищаем колонтитул первой страницы
-        for p in first_footer.paragraphs:
-            for run in p.runs:
-                run.text = ""
-
-    def _preprocess(self, text):
-        for _ in range(50):
-            if not RE_FOR_BLOCK.search(text):
-                break
-            def replace_for(m):
-                list_name, var_name, body = m.group(1), m.group(2), m.group(3)
-                items = self.variables.get(list_name, [])
-                if not isinstance(items, list):
-                    items = [items]
-                result = []
-                for item in items:
-                    block = body
-                    if isinstance(item, dict):
-                        for key, value in item.items():
-                            block = block.replace(
-                                f'${var_name}.{key}$', str(value))
-                    else:
-                        block = block.replace(f'${var_name}$', str(item))
-                    result.append(block)
-                return '\n'.join(result)
-            text = RE_FOR_BLOCK.sub(replace_for, text)
-
-        for _ in range(50):
-            if not RE_IF_BLOCK.search(text):
-                break
-            def replace_if(m):
-                var_name, body = m.group(1), m.group(2)
-                value = self.variables.get(var_name)
-                if value is not None and value != '' and value is not False:
-                    return body
-                return ''
-            text = RE_IF_BLOCK.sub(replace_if, text)
-        return text
-
-    def _render_document(self, text):
-        self.tag_renderer.set_variables(self.variables)
-        
-        lines = text.split('\n')
-        i = 0
-        while i < len(lines):
-            line = lines[i].strip()
-            if not line or line.startswith('#'):
-                i += 1
-                continue
-            
-            if line.startswith('<table'):
-                table_end = i
-                while table_end < len(lines) and not lines[table_end].strip().startswith('</table>'):
-                    table_end += 1
-                table_xml = '\n'.join(lines[i:table_end + 1])
-                self.tag_renderer.render_table(table_xml)
-                i = table_end + 1
-                continue
-            
-            if self.tag_renderer.process_line(line):
-                i += 1
-                continue
-            
-            i += 1
-"""
 
 # ============================================================
 # MARKDOWN GENERATOR
@@ -1182,17 +1035,19 @@ class DocxGenerator:
                 rows.append(list(children))
         if not rows:
             return
+        
+        widths_str = None
 
         if self.table_caption_pending:
+            text, label, widths_str = self.table_caption_pending
             # Если перед таблицей был абзац "Таблица: ..."
-            text, label = self.table_caption_pending
             self.render_table_caption(text, label)
             self.table_caption_pending = None
         else:
             # Если подписи не было, вставляем дефолтную
             self.table_counter += 1
-            self.render_table_caption("",
-                                      f"tbl-def-{self.table_counter}")
+            self.render_table_caption("", f"tbl-def-{self.table_counter}")
+            
         cols = max(len(r) for r in rows)
         for r in rows:
             r += [None] * (cols - len(r))
@@ -1200,6 +1055,11 @@ class DocxGenerator:
         table = self.doc.add_table(rows=len(rows), cols=cols)
         if STYLE_TABLE in self.doc.styles:
             table.style = self.doc.styles[STYLE_TABLE]
+
+        col_widths = []
+        if widths_str:
+            table.autofit = False
+            col_widths = [self.tag_renderer.parse_length(w.strip()) for w in widths_str.split(',')]
 
         for i, row_cells in enumerate(rows):
             for j, cell_ast in enumerate(row_cells):
@@ -1215,14 +1075,13 @@ class DocxGenerator:
                         p._element.getparent().remove(p._element)
 
                     p = cell.add_paragraph()
-                    # ИЗМЕНЕНО: Жестко задаем 0 см вместо None
+                    # Жестко задаем 0 см вместо None
                     p.paragraph_format.first_line_indent = Cm(0)
                     p.paragraph_format.line_spacing = 1.0
                     p.paragraph_format.alignment = \
                         WD_ALIGN_PARAGRAPH.CENTER if i == 0 \
                         else WD_ALIGN_PARAGRAPH.LEFT
-                    if cell_ast is not None and \
-                       "children" in cell_ast:
+                    if cell_ast is not None and "children" in cell_ast:
                         self.render_inline(cell_ast["children"], p)
 
                         # Форматирование таблицы
@@ -1232,6 +1091,11 @@ class DocxGenerator:
                             run.bold = (i == 0)
                 except Exception as e:
                     print(f"!!! Cell {i},{j}: {e}")
+
+        if col_widths:
+            for row in table.rows:
+                for c_idx in range(min(cols, len(col_widths))):
+                    row.cells[c_idx].width = col_widths[c_idx]            
 
     def _cell_is_empty(self, cell_ast):
         if cell_ast is None:
@@ -1316,8 +1180,7 @@ class DocxGenerator:
                 label = m.group(1) if m else f"tbl-{self.bookmark_id}"
                 widths_str = mw.group(1) if mw else None
                 text = RE_CURLY_BLOCK.sub('', text).strip()
-
-                self.table_caption_pending = (text, label)
+                self.table_caption_pending = (text, label, widths_str)
                 return
             p = self.doc.add_paragraph()
             self.render_inline(token.get("children", []), p)
