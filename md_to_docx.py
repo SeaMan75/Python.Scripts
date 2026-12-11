@@ -50,7 +50,7 @@ RE_TOC_TAG          = re.compile(r'<toc\s+levels="([^"]+)"/>')
 RE_LENGTH           = re.compile(r'(\d+(?:[.,]\d+)?)(cm|pt|in|%)')
 RE_INLINE_HTML      = re.compile(r'(<b>.*?</b>|<i>.*?</i>|<u>.*?</u>)', re.DOTALL)
 RE_TABLE_OPEN       = re.compile(r'<table\s+([^>]+)>')
-RE_TABLE_ROW        = re.compile(r'<row>(.*?)</row>', re.DOTALL)
+RE_TABLE_ROW        = re.compile(r'<row(?:\s+([^>]*))?>(.*?)</row>', re.DOTALL)
 RE_TABLE_CELL       = re.compile(r'<cell\s+([^>]*?)>(.*?)</cell>', re.DOTALL)
 RE_CELL_BR          = re.compile(r'<br\s*/?>')
 RE_CELL_SMALL       = re.compile(r'^\s*<small>(.*?)</small>\s*$', re.DOTALL)
@@ -493,6 +493,8 @@ class TagRenderer:
         spacing = int(style.get('spacing', '0'))
         p.paragraph_format.space_before = Pt(spacing)
         p.paragraph_format.space_after = Pt(spacing)
+        if 'line' in style:
+            p.paragraph_format.line_spacing = float(style['line'].replace(',', '.'))
         p.paragraph_format.first_line_indent = self.parse_length(style['indent']) if 'indent' in style else Cm(0)
 
         # Парсинг inline-тегов <b>, <i>, <u>
@@ -580,9 +582,13 @@ class TagRenderer:
         
         rows_data = []
         for m in RE_TABLE_ROW.finditer(table_xml):
-            rows_data.append(m.group(1))
-        for _ in rows_data:
-            table.add_row()
+            row_attrs = dict(RE_ATTRS.findall(m.group(1) or ''))
+            rows_data.append((row_attrs, m.group(2)))
+
+        for row_attrs, _ in rows_data:
+            row = table.add_row()
+            if 'height' in row_attrs:
+                row.height = self.parse_length(row_attrs['height'])
         
         occupied = [[0] * cols for _ in range(len(rows_data))]
         
@@ -615,6 +621,9 @@ class TagRenderer:
                 
                 for p in list(cell.paragraphs):
                     p._element.getparent().remove(p._element)
+                
+                if 'size' in table_attrs and 'size' not in cell_attrs:
+                    cell_attrs['size'] = table_attrs['size']
 
                 self._render_cell_content(cell, cell_content, cell_attrs)
                 self._apply_cell_borders(cell, cell_attrs)
