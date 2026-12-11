@@ -66,9 +66,6 @@ RE_IMAGE_WIDTH      = re.compile(r'\bwidth=(\d+(?:[.,]\d+)?)(cm|%)?')
 RE_TABLE_PREFIX     = re.compile(r'^(Таблица: |Table: )')
 RE_MD_BULLET        = re.compile(r'^([ \t]*)(?:[-–—•·*])([ \t]+)', re.MULTILINE)
 RE_MD_LIST_SPACING  = re.compile(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))')
-RE_LEGACY_YAML      = re.compile(r'^---\s*\n')
-RE_LEGACY_DSL       = re.compile(r'<(para|style|table|spacer|image|toc|for|if)\b')
-
 
 # ADDED: search for MML2OMML.XSL in typical Office install locations
 def find_mml2omml():
@@ -1479,6 +1476,8 @@ HELP_TEXT = """
       автоматически оформляются по центру заглавными с новой страницы.
   * Форматирование:
       ++подчёркнутый текст++, замена '->', '-->', '—»' на стрелку '→'.
+      sup="true", widths="20%, 80%"
+
 
 5. ВСТРОЕННЫЕ PYTHON-СКРИПТЫ
   <script>
