@@ -592,7 +592,7 @@ class TagRenderer:
         
         occupied = [[0] * cols for _ in range(len(rows_data))]
         
-        for row_idx, row_content in enumerate(rows_data):
+        for row_idx, (row_attrs, row_content) in enumerate(rows_data):
             col_idx = 0
             for cell_match in RE_TABLE_CELL.finditer(row_content):
                 while col_idx < cols and occupied[row_idx][col_idx] > 0:
