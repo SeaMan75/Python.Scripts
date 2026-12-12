@@ -28,6 +28,14 @@ except ImportError:
     HAS_FORMULAS = False
     print("  [!] latex2mathml or lxml not installed. Formulas will be skipped.")
 
+from config_manager import load_config, init_config
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+CFG = load_config(SCRIPT_DIR)
+
+
+
+
 # ============================================================
 # РЕГУЛЯРНЫЕ ВЫРАЖЕНИЯ
 # ============================================================
@@ -77,17 +85,11 @@ RE_MD_LIST_SPACING  = re.compile(r'([^\n])\n([ \t]*(?:-\s|\d+\.\s))')
 
 # ADDED: search for MML2OMML.XSL in typical Office install locations
 def find_mml2omml():
-    """Find Microsoft's MathML-to-OMML XSLT transformer."""
-    candidates = [
-        r"C:\Program Files\Microsoft Office\root\Office16\MML2OMML.XSL",
-        r"C:\Program Files (x86)\Microsoft Office\root\Office16\MML2OMML.XSL",
-        r"C:\Program Files\Microsoft Office\Office16\MML2OMML.XSL",
-        r"C:\Program Files\Microsoft Office\Office15\MML2OMML.XSL",
-    ]
-    for path in candidates:
+    for path in CFG["paths"]["mml2omml_candidates"]:
         if os.path.exists(path):
             return path
     return None
+
 
 MML2OMML_PATH = find_mml2omml() if HAS_FORMULAS else None
 if HAS_FORMULAS and MML2OMML_PATH is None:
@@ -110,7 +112,7 @@ def latex_to_omml(latex_str):
         print(f"  [!] Formula conversion error '{latex_str}': {e}")
         return None
 
-# ============================================================
+""" # ============================================================
 # КОНСТАНТЫ
 # ============================================================
 STYLE_IMAGE          = "Картинка"
@@ -122,7 +124,7 @@ STYLE_NORMAL         = "Normal"
 SEQ_FIGURE     = "Рисунок"
 SEQ_TABLE      = "Таблица"
 SEQ_FORMULA    = "Formula"   # ADDED: counter name for formulas
-IMAGE_WIDTH_CM = 14
+IMAGE_WIDTH_CM = 14 """
 
 # ============================================================
 # СОЗДАНИЕ ШАБЛОНА В ПАМЯТИ
@@ -130,12 +132,22 @@ IMAGE_WIDTH_CM = 14
 def create_template_in_memory():
     doc = Document()
 
+    p_cfg   = CFG["page"]
+    f_cfg   = CFG["font"]
+    par_cfg = CFG["paragraph"]
+    h_cfg   = CFG["headings"]
+    st_cfg  = CFG["styles"]
+
+    font_name = f_cfg["main_name"]
+    font_size = f_cfg["main_size"]
+    color_hex = f_cfg["color_hex"]
+
     # 1. Настройка поля страницы
     section = doc.sections[0]
-    section.top_margin = Cm(2)
-    section.bottom_margin = Cm(2)
-    section.left_margin = Cm(3)
-    section.right_margin = Cm(1)
+    section.top_margin = Cm(p_cfg["margin_top_cm"])
+    section.bottom_margin = Cm(p_cfg["margin_bottom_cm"])
+    section.left_margin = Cm(p_cfg["margin_left_cm"])
+    section.right_margin = Cm(p_cfg["margin_right_cm"])
 
     # Колонтитул по умолчанию (страницы 2+)
     footer = section.footer
@@ -169,12 +181,12 @@ def create_template_in_memory():
 
     # Настройка шрифта для номера страницы (опционально, но желательно)
     for run in p.runs:
-        run.font.name = "Times New Roman"
-        run.font.size = Pt(14)
+        run.font.name = font_name
+        run.font.size = Pt(p_cfg["footer_font_size"])
 
     # --- ФУНКЦИЯ ДЛЯ ЖЕСТКОЙ УСТАНОВКИ ШРИФТА --- 
-    def force_font(style_obj, font_name="Times New Roman", size_pt=14,
-                   bold=False, color_hex="000000"):
+    def force_font(style_obj, f_name=font_name, size_pt=font_size,
+                   bold=False, c_hex=color_hex):
         rPr = style_obj.element.get_or_add_rPr()
 
         # Удаляем старые настройки (включая тему)
@@ -185,10 +197,10 @@ def create_template_in_memory():
 
         # Шрифт
         rFonts = OxmlElement('w:rFonts')
-        rFonts.set(qn('w:ascii'), font_name)
-        rFonts.set(qn('w:hAnsi'), font_name)
-        rFonts.set(qn('w:eastAsia'), font_name)
-        rFonts.set(qn('w:cs'), font_name)
+        rFonts.set(qn('w:ascii'), f_name)
+        rFonts.set(qn('w:hAnsi'), f_name)
+        rFonts.set(qn('w:eastAsia'), f_name)
+        rFonts.set(qn('w:cs'), f_name)
         rPr.append(rFonts)
 
         # Размер
@@ -208,26 +220,26 @@ def create_template_in_memory():
 
         # Цвет (черный)
         color = OxmlElement('w:color')
-        color.set(qn('w:val'), color_hex)
+        color.set(qn('w:val'), c_hex)
         rPr.append(color)
 
     # 2. Настройка стиля Normal
-    normal = doc.styles['Normal']
-    force_font(normal, "Times New Roman", 14, False, "000000")
+    normal = doc.styles[st_cfg["normal"]]
+    force_font(normal, font_name, font_size, False, color_hex)
     normal.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-    normal.paragraph_format.line_spacing = 1.5
-    normal.paragraph_format.first_line_indent = Cm(1.25)
-    normal.paragraph_format.space_before = Pt(0)
-    normal.paragraph_format.space_after = Pt(0)
+    normal.paragraph_format.line_spacing = par_cfg["line_spacing"]
+    normal.paragraph_format.first_line_indent = Cm(par_cfg["first_line_indent_cm"])
+    normal.paragraph_format.space_before = Pt(par_cfg["space_before_pt"])
+    normal.paragraph_format.space_after = Pt(par_cfg["space_after_pt"])
 
     # 3. Настройка Заголовков (Принудительно черные!)
     for i in range(1, 4):
         try:
             h = doc.styles[f'Heading {i}']
-            force_font(h, "Times New Roman", 14, True, "000000")
+            force_font(h, font_name, font_size, True, color_hex)
             h.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
             h.paragraph_format.space_before = Pt(0)
-            h.paragraph_format.space_after = Pt(28)
+            h.paragraph_format.space_after = Pt(h_cfg["h1_after"])
             h.paragraph_format.first_line_indent = None
             if i == 1:
                 h.paragraph_format.page_break_before = True
@@ -235,11 +247,12 @@ def create_template_in_memory():
             pass
 
         # 4. Настройка ДопЗаголовка 1 (входит в оглавление) и Заголовка без оглавления
-    for st_name, base_name in (("ДопЗаголовок 1", "Heading 1"), ("Заголовок без оглавления", "Normal")):
+    for st_name, base_name in ((st_cfg["dop_heading"], "Heading 1"),
+                               (st_cfg["no_toc_heading"], st_cfg["normal"])):
         try:
             st = doc.styles.add_style(st_name, WD_STYLE_TYPE.PARAGRAPH)
             st.base_style = doc.styles[base_name]
-            force_font(st, "Times New Roman", 14, True, "000000")
+            force_font(st, font_name, font_size, True, color_hex)
             st.font.all_caps = True
             st.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
             st.paragraph_format.first_line_indent = Cm(0)
@@ -247,17 +260,16 @@ def create_template_in_memory():
         except Exception:
             pass
 
-
     # 5. Настройка списков
     try:
         bullet = doc.styles['List Bullet']
-        force_font(bullet, "Times New Roman", 14, False, "000000")
-        bullet.paragraph_format.line_spacing = 1.5
-        # (отступ списка теперь задаёт нумерация, а не абзацный отступ)
+        force_font(bullet, font_name, font_size, False, color_hex)
+        bullet.paragraph_format.line_spacing = par_cfg["line_spacing"]
 
+        # (отступ списка теперь задаёт нумерация, а не абзацный отступ)
         num = doc.styles['List Number']
-        force_font(num, "Times New Roman", 14, False, "000000")
-        num.paragraph_format.line_spacing = 1.5
+        force_font(num, font_name, font_size, False, color_hex)
+        num.paragraph_format.line_spacing = par_cfg["line_spacing"]
     except KeyError:
         pass
 
@@ -273,8 +285,8 @@ def create_template_in_memory():
             f'    <w:lvlText w:val="—"/>'
             f'    <w:lvlJc w:val="left"/>'
             f'    <w:pPr><w:ind w:left="0" w:firstLine="709"/></w:pPr>'
-            f'    <w:rPr><w:rFonts w:ascii="Times New Roman" '
-            f'w:hAnsi="Times New Roman"/></w:rPr>'
+            f'    <w:rPr><w:rFonts w:ascii="{font_name}" '
+            f'w:hAnsi="{font_name}"/></w:rPr>'
             f'  </w:lvl>'
             f'</w:abstractNum>'
         )
@@ -287,8 +299,8 @@ def create_template_in_memory():
             f'    <w:lvlText w:val="%1."/>'
             f'    <w:lvlJc w:val="left"/>'
             f'    <w:pPr><w:ind w:left="0" w:firstLine="709"/></w:pPr>'
-            f'    <w:rPr><w:rFonts w:ascii="Times New Roman" '
-            f'w:hAnsi="Times New Roman"/></w:rPr>'
+            f'    <w:rPr><w:rFonts w:ascii="{font_name}" '
+            f'w:hAnsi="{font_name}"/></w:rPr>'
             f'  </w:lvl>'
             f'</w:abstractNum>'
         )
@@ -555,16 +567,18 @@ class TagRenderer:
             print(f"  [!] Image not inserted ({src}): {e}")
     
     def render_toc(self, levels):
-        """Вставляет оглавление с новой страницы без попадания в сам TOC."""
+        # Вставляет оглавление с новой страницы без попадания в сам TOC
         p = self.doc.add_paragraph()
-        if "Заголовок без оглавления" in self.doc.styles:
-            p.style = self.doc.styles["Заголовок без оглавления"]
-        p.add_run("ОГЛАВЛЕНИЕ")
+        no_toc_st = CFG["styles"]["no_toc_heading"]
+        if no_toc_st in self.doc.styles:
+            p.style = self.doc.styles[no_toc_st]
+        title = self.variables.get("toc_title", CFG["headings"]["toc_title"])
+        p.add_run(str(title))
 
-        p2 = self.doc.add_paragraph()
-        p2.paragraph_format.space_before = Pt(0)
-        p2.paragraph_format.first_line_indent = Cm(0)
-        add_toc_field(p2, levels)
+        # p2 = self.doc.add_paragraph()
+        # p2.paragraph_format.space_before = Pt(0)
+        # p2.paragraph_format.first_line_indent = Cm(0)
+        # add_toc_field(p2, levels)
 
     
     def render_table(self, table_xml):
@@ -678,8 +692,11 @@ class TagRenderer:
             p.paragraph_format.first_line_indent = (
                 self.parse_length(attrs['indent']) if 'indent' in attrs else Cm(0))
 
-            target_size = Pt(10) if is_small else Pt(int(attrs.get('size', '14')))
-            target_font = attrs.get('font', 'Times New Roman')
+            small_pt = CFG["font"]["small_size"]
+            default_pt = CFG["font"]["main_size"]
+            target_size = Pt(small_pt) if is_small else Pt(int(attrs.get('size', default_pt)))
+            target_font = attrs.get('font', CFG["font"]["main_name"])
+
 
             # Задаём размер символу конца абзаца (¤), чтобы пустые ячейки не распирало до 14 pt
             pPr = p._p.get_or_add_pPr()
@@ -844,6 +861,7 @@ class DocxGenerator:
             paragraph.style = self.doc.styles[name]
 
     def get_text(self, children):
+        
         out = ""
         for c in children:
             if c["type"] == "text":
@@ -867,7 +885,7 @@ class DocxGenerator:
                                    bold, True, underline)
             elif t == "codespan":
                 paragraph.add_run(c.get("raw", "")).font.name = \
-                    "Courier New"
+                    CFG["font"]["code_name"]
             elif t == "link":
                 self.render_inline(c.get("children", []), paragraph,
                                    bold, italic, underline)
@@ -915,8 +933,6 @@ class DocxGenerator:
         """Рендерит картинку из Markdown с подписью и закладкой."""
         attrs = child.get("attrs", {})
         src = attrs.get("url", "")
-
-        # ИСПРАВЛЕНО: декодируем URL-encoded кириллицу
         src = urllib.parse.unquote(src)
 
         if not os.path.isabs(src):
@@ -930,13 +946,13 @@ class DocxGenerator:
             val_str = mw.group(1) + (mw.group(2) or "cm")
             img_width = self.tag_renderer.parse_length(val_str)
         else:
-            img_width = Cm(IMAGE_WIDTH_CM)
+            img_width = Cm(CFG["objects"]["image_width_cm"])
 
         p = self.doc.add_paragraph()
-        self.apply_style(p, STYLE_IMAGE)
+        self.apply_style(p, CFG["styles"]["image"])
         p.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p.paragraph_format.first_line_indent = Cm(0)
-        p.paragraph_format.space_before = Pt(14)
+        p.paragraph_format.space_before = Pt(CFG["objects"]["image_space_before_pt"])
         p.paragraph_format.space_after = Pt(0)
         try:
             p.add_run().add_picture(src, width=img_width)
@@ -978,14 +994,17 @@ class DocxGenerator:
     def render_figure_caption(self, text, label_id):
         self.figure_counter += 1
         self.pending_label = label_id
-        self._caption(STYLE_FIGURE_CAPTION, SEQ_FIGURE, SEQ_FIGURE,
+        seq_fig = CFG["objects"]["seq_figure"]
+        self._caption(CFG["styles"]["figure_caption"], seq_fig, seq_fig,
                       text, center=True, space_before=0,
-                      space_after=14)
+                      space_after=CFG["objects"]["caption_space_pt"])
 
     def render_table_caption(self, text, label_id):
         self.pending_label = label_id
-        self._caption(STYLE_TABLE_CAPTION, SEQ_TABLE, SEQ_TABLE,
-                      text, center=False, space_before=14,
+        seq_tbl = CFG["objects"]["seq_table"]
+        self._caption(CFG["styles"]["table_caption"], seq_tbl, seq_tbl,
+                      text, center=False,
+                      space_before=CFG["objects"]["caption_space_pt"],
                       space_after=0)
 
     # render block formula $$...$$ with number on the right
@@ -1012,7 +1031,7 @@ class DocxGenerator:
                 tcPr.append(tcBorders)
 
         # CHANGED: increased right cell width from 2.0 to 2.5 cm
-        widths = [Cm(1.5), Cm(12.0), Cm(2.5)]
+        widths = [Cm(w) for w in CFG["objects"]["formula_widths_cm"]]
         row = table.rows[0]
         for i, w in enumerate(widths):
             row.cells[i].width = w
@@ -1036,7 +1055,7 @@ class DocxGenerator:
         p_num.paragraph_format.space_before = Pt(6)
         p_num.paragraph_format.space_after = Pt(6)
         
-        # ADDED: prevent line break in number cell
+        # prevent line break in number cell
         pPr = p_num._p.get_or_add_pPr()
         keepLines = OxmlElement('w:keepLines')
         keepLines.set(qn('w:val'), 'true')
@@ -1049,7 +1068,7 @@ class DocxGenerator:
         bm_start.set(qn('w:name'), label_id)
         p_num._p.append(bm_start)
 
-        add_word_field(p_num, f"SEQ {SEQ_FORMULA} \\* ARABIC")
+        add_word_field(p_num, f"SEQ {CFG['objects']['seq_formula']} \\* ARABIC")
 
         bm_end = OxmlElement('w:bookmarkEnd')
         bm_end.set(qn('w:id'), str(self.bookmark_id))
@@ -1094,8 +1113,9 @@ class DocxGenerator:
             r += [None] * (cols - len(r))
 
         table = self.doc.add_table(rows=len(rows), cols=cols)
-        if STYLE_TABLE in self.doc.styles:
-            table.style = self.doc.styles[STYLE_TABLE]
+        tbl_style = CFG["styles"]["table"]
+        if tbl_style in self.doc.styles:
+            table.style = self.doc.styles[tbl_style]
 
         col_widths = []
         if widths_str:
@@ -1127,8 +1147,8 @@ class DocxGenerator:
 
                         # Форматирование таблицы
                         for run in p.runs:
-                            run.font.name = "Times New Roman"
-                            run.font.size = Pt(12)
+                            run.font.name = CFG["font"]["main_name"]
+                            run.font.size = Pt(CFG["font"]["table_size"])
                             run.bold = (i == 0)
                 except Exception as e:
                     print(f"!!! Cell {i},{j}: {e}")
@@ -1233,14 +1253,15 @@ class DocxGenerator:
             level = token["attrs"]["level"]
             p = self.doc.add_paragraph()
             p.style = self.doc.styles[f"Heading {level}"]
-            self.render_inline(token.get("children", []), p,
-                               bold=True)
+            self.render_inline(token.get("children", []), p, bold=True)
             text = p.text.strip().lower()
-            if text in ("реферат", "essay"):
-                p.style = self.doc.styles["Заголовок без оглавления"]
-            elif text in ("введение", "заключение",
-                          "список использованных источников", "список литературы"):
-                p.style = self.doc.styles["ДопЗаголовок 1"]
+            no_toc_list = [s.lower() for s in CFG["headings"]["no_toc_special"]]
+            toc_list = [s.lower() for s in CFG["headings"]["toc_special"]]
+            if text in no_toc_list:
+                p.style = self.doc.styles[CFG["styles"]["no_toc_heading"]]
+            elif text in toc_list:
+                p.style = self.doc.styles[CFG["styles"]["dop_heading"]]
+
 
         elif t == "list":
             self.render_list(token)
@@ -1493,13 +1514,15 @@ class UnifiedGenerator:
         self.doc = Document(TEMPLATE_STREAM)
 
         first_vars = sections[0][1] if sections else {}
+        
+        h_default = CFG["headings"]
         h_cfg = {
-          'Heading 1': (0, first_vars.get('h1_after', 28)),
-          'ДопЗаголовок 1': (0, first_vars.get('h1_after', 28)),
-          'Заголовок без оглавления': (0, first_vars.get('h1_after', 28)),
-          'Heading 2': (first_vars.get('h2_before', 14), first_vars.get('h2_after', 14)),
-          'Heading 3': (first_vars.get('h3_before', 14), first_vars.get('h3_after', 14)),
-        }
+            'Heading 1': (0, first_vars.get('h1_after', h_default['h1_after'])),
+            CFG["styles"]["dop_heading"]: (0, first_vars.get('h1_after', h_default['h1_after'])),
+            CFG["styles"]["no_toc_heading"]: (0, first_vars.get('h1_after', h_default['h1_after'])),
+            'Heading 2': (first_vars.get('h2_before', h_default['h2_before']), first_vars.get('h2_after', h_default['h2_after'])),
+            'Heading 3': (first_vars.get('h3_before', h_default['h3_before']), first_vars.get('h3_after', h_default['h3_after'])),
+}
 
         for st_name, (sp_before, sp_after) in h_cfg.items():
             if st_name in self.doc.styles:
@@ -1660,5 +1683,9 @@ if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "/?"):
         show_help()
         sys.exit(0 if len(sys.argv) >= 2 else 1)
+    if sys.argv[1] == "--init-config":
+        init_config(SCRIPT_DIR, overwrite=True)
+        sys.exit(0)
     input_file = sys.argv[1]
     UnifiedGenerator(input_file).process()
+
