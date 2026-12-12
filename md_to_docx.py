@@ -34,7 +34,8 @@ except ImportError:
 # Секции и переменные
 RE_HEADING_TAG      = re.compile(r'<h([1-6])(?:\s+[^>]*)?>(.*?)</h\1>', re.IGNORECASE | re.DOTALL)
 RE_BIB_BLOCK        = re.compile(r'<BIB>(.*?)</BIB>', re.DOTALL | re.IGNORECASE)
-RE_APX_TAG          = re.compile(r'<APX\s+index="([^"]+)"\s*/?>', re.IGNORECASE)
+RE_APX_TAG          = re.compile(r'<APX\s+([^/]+?)\s*/?>', re.IGNORECASE)
+
 RE_YAML_BLOCK       = re.compile(r'^---\s*\n(.*?)^---\s*$', re.DOTALL | re.MULTILINE)
 RE_VAR_BLOCK        = re.compile(r'<var\s+name="([^"]+)">(.*?)</var>', re.DOTALL)
 RE_VAR_SUB          = re.compile(r'\{\$([A-Za-z_][A-Za-z0-9_]*)\$\}')
@@ -1393,17 +1394,25 @@ class DocxGenerator:
                 flush_markdown()
                 m = RE_APX_TAG.match(line)
                 if m:
+                    attrs = dict(RE_ATTRS.findall(m.group(1)))
+                    idx_str = attrs.get('index', '')
+                    title_str = attrs.get('title', '')
                     self.apps_counter += 1
-                    self.doc.add_page_break()
+
                     p = self.doc.add_paragraph()
+                    p.style = self.doc.styles["Heading 1"]
                     p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
                     p.paragraph_format.first_line_indent = Cm(0)
-                    run = p.add_run(f"ПРИЛОЖЕНИЕ {m.group(1)}")
+                    p.paragraph_format.space_after = Pt(6) if title_str else Pt(first_vars.get('h1_after', 28) if 'first_vars' in locals() else 14)
+
+                    full_heading = f"ПРИЛОЖЕНИЕ {idx_str}" + (f" — {title_str}" if title_str else "")
+                    run = p.add_run(full_heading)
                     run.font.name = "Times New Roman"
                     run.font.size = Pt(14)
                     run.bold = True
                 i += 1
                 continue
+
             
             elif line.startswith(('<style', '<spacer', '<image', '<toc')):
                 flush_markdown()
