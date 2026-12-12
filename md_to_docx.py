@@ -1235,7 +1235,7 @@ class DocxGenerator:
             self.render_inline(token.get("children", []), p,
                                bold=True)
             text = p.text.strip().lower()
-            if text in ("реферат", "введение", "заключение",
+            if text in ("реферат", "essay", "введение", "заключение",
                         "список использованных источников", "список литературы"):
                 p.style = self.doc.styles["ДопЗаголовок 1"]
         elif t == "list":
