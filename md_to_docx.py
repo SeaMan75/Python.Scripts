@@ -368,7 +368,7 @@ def add_toc_field(paragraph, levels="1-3"):
     separate.set(qn("w:fldCharType"), "separate")
     run._r.append(separate)
     placeholder = paragraph.add_run(
-        "Нажмите F9 для обновления оглавления")
+        "")
     placeholder.font.name = "Times New Roman"
     placeholder.font.size = Pt(14)
     end = OxmlElement("w:fldChar")
