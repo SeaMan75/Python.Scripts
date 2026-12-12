@@ -233,17 +233,19 @@ def create_template_in_memory():
         except KeyError:
             pass
 
-    # 4. Настройка ДопЗаголовка 1
-    try:
-        dop_h1 = doc.styles.add_style("ДопЗаголовок 1",
-                                       WD_STYLE_TYPE.PARAGRAPH)
-        dop_h1.base_style = doc.styles['Heading 1']
-        force_font(dop_h1, "Times New Roman", 14, True, "000000")
-        dop_h1.font.all_caps = True
-        dop_h1.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        dop_h1.paragraph_format.page_break_before = True
-    except Exception:
-        pass
+        # 4. Настройка ДопЗаголовка 1 (входит в оглавление) и Заголовка без оглавления
+    for st_name, base_name in (("ДопЗаголовок 1", "Heading 1"), ("Заголовок без оглавления", "Normal")):
+        try:
+            st = doc.styles.add_style(st_name, WD_STYLE_TYPE.PARAGRAPH)
+            st.base_style = doc.styles[base_name]
+            force_font(st, "Times New Roman", 14, True, "000000")
+            st.font.all_caps = True
+            st.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            st.paragraph_format.first_line_indent = Cm(0)
+            st.paragraph_format.page_break_before = True
+        except Exception:
+            pass
+
 
     # 5. Настройка списков
     try:
@@ -552,19 +554,17 @@ class TagRenderer:
             print(f"  [!] Image not inserted ({src}): {e}")
     
     def render_toc(self, levels):
-        """Вставляет оглавление."""
+        """Вставляет оглавление с новой страницы без попадания в сам TOC."""
         p = self.doc.add_paragraph()
-        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.paragraph_format.space_before = Pt(12)
-        p.paragraph_format.space_after = Pt(12)
-        run = p.add_run("ОГЛАВЛЕНИЕ")
-        run.font.name = "Times New Roman"
-        run.font.size = Pt(16)
-        run.bold = True
-        
+        if "Заголовок без оглавления" in self.doc.styles:
+            p.style = self.doc.styles["Заголовок без оглавления"]
+        p.add_run("ОГЛАВЛЕНИЕ")
+
         p2 = self.doc.add_paragraph()
         p2.paragraph_format.space_before = Pt(0)
+        p2.paragraph_format.first_line_indent = Cm(0)
         add_toc_field(p2, levels)
+
     
     def render_table(self, table_xml):
         # Рендерит таблицу
@@ -1235,9 +1235,12 @@ class DocxGenerator:
             self.render_inline(token.get("children", []), p,
                                bold=True)
             text = p.text.strip().lower()
-            if text in ("реферат", "essay", "введение", "заключение",
-                        "список использованных источников", "список литературы"):
+            if text in ("реферат", "essay"):
+                p.style = self.doc.styles["Заголовок без оглавления"]
+            elif text in ("введение", "заключение",
+                          "список использованных источников", "список литературы"):
                 p.style = self.doc.styles["ДопЗаголовок 1"]
+
         elif t == "list":
             self.render_list(token)
         elif t == "table":
@@ -1414,24 +1417,24 @@ class DocxGenerator:
         flush_markdown()
 
     def replace_placeholder(self, placeholder, text, bold=False):
-        """Заменяет плейсхолдер на текст, сохраняя форматирование остального абзаца."""
+        # Заменяет все вхождения плейсхолдера во всём документе
+        replaced = False
         for paragraph in self.doc.paragraphs:
             if placeholder in paragraph.text:
-                # Ищем конкретный run, где находится плейсхолдер
+                done_in_runs = False
                 for run in paragraph.runs:
                     if placeholder in run.text:
                         run.text = run.text.replace(placeholder, text)
                         if bold:
                             run.bold = True
-                        return True
-                
-                # Фоллбэк: если плейсхолдер размазан по нескольким runs
-                original_text = paragraph.text
-                paragraph.clear()
-                run = paragraph.add_run(original_text.replace(placeholder, text))
-                run.bold = bold
-                return True
-        return False  
+                        done_in_runs = True
+                if not done_in_runs:
+                    original_text = paragraph.text
+                    paragraph.clear()
+                    run = paragraph.add_run(original_text.replace(placeholder, text))
+                    run.bold = bold
+                replaced = True
+        return replaced
 
 # ============================================================
 # УНИФИЦИРОВАННЫЙ ГЕНЕРАТОР
@@ -1482,11 +1485,13 @@ class UnifiedGenerator:
 
         first_vars = sections[0][1] if sections else {}
         h_cfg = {
-            'Heading 1': (0, first_vars.get('h1_after', 28)),
-            'ДопЗаголовок 1': (0, first_vars.get('h1_after', 28)),
-            'Heading 2': (first_vars.get('h2_before', 14), first_vars.get('h2_after', 14)),
-            'Heading 3': (first_vars.get('h3_before', 14), first_vars.get('h3_after', 14)),
+          'Heading 1': (0, first_vars.get('h1_after', 28)),
+          'ДопЗаголовок 1': (0, first_vars.get('h1_after', 28)),
+          'Заголовок без оглавления': (0, first_vars.get('h1_after', 28)),
+          'Heading 2': (first_vars.get('h2_before', 14), first_vars.get('h2_after', 14)),
+          'Heading 3': (first_vars.get('h3_before', 14), first_vars.get('h3_after', 14)),
         }
+
         for st_name, (sp_before, sp_after) in h_cfg.items():
             if st_name in self.doc.styles:
                 pf = self.doc.styles[st_name].paragraph_format
