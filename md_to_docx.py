@@ -563,7 +563,7 @@ class TagRenderer:
         run.bold = True
         
         p2 = self.doc.add_paragraph()
-        p2.paragraph_format.space_before = Pt(6)
+        p2.paragraph_format.space_before = Pt(0)
         add_toc_field(p2, levels)
     
     def render_table(self, table_xml):
@@ -1479,6 +1479,20 @@ class UnifiedGenerator:
         
         TEMPLATE_STREAM.seek(0)
         self.doc = Document(TEMPLATE_STREAM)
+
+        first_vars = sections[0][1] if sections else {}
+        h_cfg = {
+            'Heading 1': (0, first_vars.get('h1_after', 28)),
+            'ДопЗаголовок 1': (0, first_vars.get('h1_after', 28)),
+            'Heading 2': (first_vars.get('h2_before', 14), first_vars.get('h2_after', 14)),
+            'Heading 3': (first_vars.get('h3_before', 14), first_vars.get('h3_after', 14)),
+        }
+        for st_name, (sp_before, sp_after) in h_cfg.items():
+            if st_name in self.doc.styles:
+                pf = self.doc.styles[st_name].paragraph_format
+                pf.space_before = Pt(float(sp_before))
+                pf.space_after = Pt(float(sp_after))
+
 
         if sections and sections[0][1].get('first_page_no_number'):
             self._setup_first_page_footer()
