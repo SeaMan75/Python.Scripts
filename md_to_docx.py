@@ -6,7 +6,7 @@ import sys
 import io
 import urllib.parse
 import traceback
-
+from docx.enum.table import WD_ROW_HEIGHT_RULE
 import yaml
 import mistune
 from docx import Document
@@ -588,6 +588,7 @@ class TagRenderer:
         for row_attrs, _ in rows_data:
             row = table.add_row()
             if 'height' in row_attrs:
+                row.height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
                 row.height = self.parse_length(row_attrs['height'])
         
         occupied = [[0] * cols for _ in range(len(rows_data))]
@@ -668,25 +669,42 @@ class TagRenderer:
             p.paragraph_format.space_before = Pt(0)
             p.paragraph_format.space_after = Pt(0)
             p.paragraph_format.line_spacing = Pt(0)
-            p.paragraph_format.first_line_indent = (self.parse_length(attrs['indent']) if 'indent' in attrs else Cm(0))
-            
+            p.paragraph_format.first_line_indent = (
+                self.parse_length(attrs['indent']) if 'indent' in attrs else Cm(0))
+
+            target_size = Pt(10) if is_small else Pt(int(attrs.get('size', '14')))
+            target_font = attrs.get('font', 'Times New Roman')
+
+            # Задаём размер символу конца абзаца (¤), чтобы пустые ячейки не распирало до 14 pt
+            pPr = p._p.get_or_add_pPr()
+            p_rPr = pPr.find(qn('w:rPr'))
+            if p_rPr is None:
+                p_rPr = OxmlElement('w:rPr')
+                pPr.append(p_rPr)
+            sz = OxmlElement('w:sz')
+            sz.set(qn('w:val'), str(int(target_size.pt * 2)))
+            p_rPr.append(sz)
+            szCs = OxmlElement('w:szCs')
+            szCs.set(qn('w:val'), str(int(target_size.pt * 2)))
+            p_rPr.append(szCs)
+
             run = p.add_run(text)
-            run.font.name = attrs.get('font', 'Times New Roman')
-            if is_small:
-                run.font.size = Pt(10)
-            else:
-                run.font.size = Pt(int(attrs.get('size', '14')))
+            run.font.name = target_font
+            run.font.size = target_size
+
+            if not is_small:
                 if attrs.get('bold') == 'true':
                     run.bold = True
                 if attrs.get('underline') == 'true':
                     run.underline = True
                 if attrs.get('sup') == 'true':
-                    run.font.superscript = True    
+                    run.font.superscript = True
                 if attrs.get('dotted') == 'true':
                     rPr = run._r.get_or_add_rPr()
                     u = OxmlElement('w:u')
                     u.set(qn('w:val'), 'dotted')
                     rPr.append(u)
+
     
     def _apply_cell_borders(self, cell, attrs):
         """Применяет границы к ячейке."""
