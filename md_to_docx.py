@@ -38,6 +38,8 @@ RE_VAR_SUB          = re.compile(r'\{\$([A-Za-z_][A-Za-z0-9_]*)\$\}')
 RE_FOR_BLOCK        = re.compile(r'<for\s+list="([^"]+)"\s+var="([^"]+)">(.*?)</for>', re.DOTALL)
 RE_IF_BLOCK         = re.compile(r'<if\s+var="([^"]+)">(.*?)</if>', re.DOTALL)
 RE_CURLY_BLOCK      = re.compile(r'\{[^}]*\}')
+RE_INCLUDE_TAG      = re.compile(r'<include\s+file="([^"]+)"\s*/?>')
+
 
 # DSL-теги и атрибуты
 RE_ATTRS            = re.compile(r'([\w-]+)="([^"]+)"')
@@ -1392,11 +1394,28 @@ class UnifiedGenerator:
     def __init__(self, input_file):
         self.input_file = input_file
         self.base_dir = os.path.dirname(os.path.abspath(input_file))
-        with open(input_file, 'r', encoding='utf-8') as f:
-            raw_text = f.read()
+        raw_text = self._resolve_includes(os.path.abspath(input_file))
         self.text = RE_HTML_COMMENT.sub('', raw_text)
         self.doc = None
 
+    def _resolve_includes(self, file_path, depth=0):
+        """Рекурсивно подставляет содержимое тегов <include file="..."/>."""
+        if depth > 10:
+            print(f"  [!] Include depth limit exceeded: {file_path}")
+            return ""
+        if not os.path.exists(file_path):
+            print(f"  [!] Included file not found: {file_path}")
+            return ""
+        with open(file_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        curr_dir = os.path.dirname(file_path)
+
+        def replacer(m):
+            inc_rel = m.group(1)
+            inc_path = inc_rel if os.path.isabs(inc_rel) else os.path.join(curr_dir, inc_rel)
+            return self._resolve_includes(os.path.abspath(inc_path), depth + 1)
+
+        return RE_INCLUDE_TAG.sub(replacer, content)
 
     def _setup_first_page_footer(self):
         # Убирает номер страницы из колонтитула первой (титульной) страницы
