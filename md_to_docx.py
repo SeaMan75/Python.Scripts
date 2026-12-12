@@ -32,6 +32,9 @@ except ImportError:
 # РЕГУЛЯРНЫЕ ВЫРАЖЕНИЯ
 # ============================================================
 # Секции и переменные
+RE_HEADING_TAG      = re.compile(r'<h([1-6])(?:\s+[^>]*)?>(.*?)</h\1>', re.IGNORECASE | re.DOTALL)
+RE_BIB_BLOCK        = re.compile(r'<BIB>(.*?)</BIB>', re.DOTALL | re.IGNORECASE)
+RE_APX_TAG          = re.compile(r'<APX\s+index="([^"]+)"\s*/?>', re.IGNORECASE)
 RE_YAML_BLOCK       = re.compile(r'^---\s*\n(.*?)^---\s*$', re.DOTALL | re.MULTILINE)
 RE_VAR_BLOCK        = re.compile(r'<var\s+name="([^"]+)">(.*?)</var>', re.DOTALL)
 RE_VAR_SUB          = re.compile(r'\{\$([A-Za-z_][A-Za-z0-9_]*)\$\}')
@@ -234,7 +237,7 @@ def create_template_in_memory():
     try:
         dop_h1 = doc.styles.add_style("ДопЗаголовок 1",
                                        WD_STYLE_TYPE.PARAGRAPH)
-        dop_h1.base_style = doc.styles['Normal']
+        dop_h1.base_style = doc.styles['Heading 1']
         force_font(dop_h1, "Times New Roman", 14, True, "000000")
         dop_h1.font.all_caps = True
         dop_h1.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -781,7 +784,11 @@ class DocxGenerator:
         self.bookmark_id = 1
         self.table_caption_pending = None
         self.table_counter = 0
-        self.formula_counter = 1   # ADDED: counter for formula numbers
+        self.formula_counter = 1  
+        self.figure_counter = 0
+        self.sources_counter = 0
+        self.apps_counter = 0
+
     
     def _preprocess_dsl(self, text, variables):
         # Раскрывает блоки <for> и <if> на основе словаря variables
@@ -968,6 +975,7 @@ class DocxGenerator:
         p.add_run(f". {text}")
 
     def render_figure_caption(self, text, label_id):
+        self.figure_counter += 1
         self.pending_label = label_id
         self._caption(STYLE_FIGURE_CAPTION, SEQ_FIGURE, SEQ_FIGURE,
                       text, center=True, space_before=0,
@@ -1227,8 +1235,8 @@ class DocxGenerator:
             self.render_inline(token.get("children", []), p,
                                bold=True)
             text = p.text.strip().lower()
-            if text in ("введение", "заключение",
-                        "список использованных источников"):
+            if text in ("реферат", "введение", "заключение",
+                        "список использованных источников", "список литературы"):
                 p.style = self.doc.styles["ДопЗаголовок 1"]
         elif t == "list":
             self.render_list(token)
@@ -1327,7 +1335,17 @@ class DocxGenerator:
                 i = script_end + 1
                 continue
             
-            # 2. Обработка многострочных <para>...</para>
+            elif line.lower().startswith(('<h1', '<h2', '<h3', '<h4', '<h5', '<h6')):
+                flush_markdown()
+                m = RE_HEADING_TAG.match(line)
+                if m:
+                    lvl = int(m.group(1))
+                    h_text = m.group(2).strip()
+                    self.render('#' * lvl + ' ' + h_text)
+                i += 1
+                continue
+            
+            # Обработка многострочных <para>...</para>
             elif line.startswith('<para'):
                 flush_markdown()
                 para_end = i
@@ -1356,6 +1374,34 @@ class DocxGenerator:
                 i = table_end + 1
                 continue
 
+            elif line.upper().startswith('<BIB>'):
+                flush_markdown()
+                bib_end = i + 1
+                while bib_end < len(lines) and '</BIB>' not in lines[bib_end].upper():
+                    bib_end += 1
+                bib_lines = [l.strip() for l in lines[i + 1:bib_end] if l.strip()]
+                self.sources_counter += len(bib_lines)
+                # Рендерим источники как нумерованный список
+                self.render('\n'.join(bib_lines))
+                i = bib_end + 1
+                continue
+
+            elif line.upper().startswith('<APX'):
+                flush_markdown()
+                m = RE_APX_TAG.match(line)
+                if m:
+                    self.apps_counter += 1
+                    self.doc.add_page_break()
+                    p = self.doc.add_paragraph()
+                    p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                    p.paragraph_format.first_line_indent = Cm(0)
+                    run = p.add_run(f"ПРИЛОЖЕНИЕ {m.group(1)}")
+                    run.font.name = "Times New Roman"
+                    run.font.size = Pt(14)
+                    run.bold = True
+                i += 1
+                continue
+            
             elif line.startswith(('<style', '<spacer', '<image', '<toc')):
                 flush_markdown()
                 self.tag_renderer.process_line(line)
@@ -1438,21 +1484,46 @@ class UnifiedGenerator:
             self._setup_first_page_footer()
 
         md_gen = DocxGenerator(self.doc, self.input_file)
-        
+
+        global_vars = {}
         for i, (sec_type, yaml_vars, content) in enumerate(sections):
-            # Разрыв для всех секций, кроме первой
-            if i > 0:
-                self.doc.add_page_break()
-            
-            # Рендерим контент (даже если пустой — разрыв уже добавлен)
-            if content:
-                md_gen.render_mixed(content, variables=yaml_vars)
+          global_vars.update(yaml_vars)
+          if i > 0:
+              self.doc.add_page_break()
+          if content:
+              md_gen.render_mixed(content, variables=global_vars)
+        
+        # Подставляем известные счётчики до сохранения
+        md_gen.replace_placeholder("{$STAT_FIGURES$}", str(md_gen.figure_counter))
+        md_gen.replace_placeholder("{$STAT_TABLES$}", str(md_gen.table_counter))
+        md_gen.replace_placeholder("{$STAT_SOURCES$}", str(md_gen.sources_counter))
+        md_gen.replace_placeholder("{$STAT_APPS$}", str(md_gen.apps_counter))
         
         if not close_word_file(out):
             print("  [!] Cannot save. Close the file.")
             sys.exit(1)
         
         self.doc.save(out)
+
+        self.doc.save(out)
+
+        # Обновляем поля, считаем страницы и подставляем {$STAT_PAGES$} через Word COM
+        try:
+            import win32com.client as win32
+            word = win32.Dispatch("Word.Application")
+            word.Visible = False
+            wdoc = word.Documents.Open(os.path.abspath(out))
+            wdoc.Fields.Update()
+            for toc in wdoc.TablesOfContents:
+                toc.Update()
+            total_pages = wdoc.ComputeStatistics(2)  # 2 = wdStatisticPages
+            find = wdoc.Content.Find
+            find.Execute("{$STAT_PAGES$}", False, False, False, False, False, True, 1, False, str(total_pages), 2)
+            wdoc.Save()
+            wdoc.Close()
+        except Exception as e:
+            print(f"  [!] Auto page count skipped: {e}")
+
         print(f"Saved: {out}")
         try:
             os.startfile(out)
